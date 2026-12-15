@@ -1,2 +1,4 @@
 # Keep the logo art byte-exact (it is built into the binary)
 assets/logo.txt -text
+# The install script must keep Unix line endings
+*.sh text eol=lf

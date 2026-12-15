@@ -411,6 +411,9 @@ mod tests {
         let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
         let store = Store::at(std::env::temp_dir().join(format!("snag-ui-{nanos}"))).unwrap();
         store.write("todo", "- try snag on the next box\n").unwrap();
+        // Make "todo" clearly older: Linux file times can tie for files written back to back.
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(store.path("todo")).unwrap().set_modified(hour_ago).unwrap();
         store
             .append("box1", &store::capture_block("nmap -sV 10.10.11.5", &["22/tcp open ssh".to_string()]))
             .unwrap();

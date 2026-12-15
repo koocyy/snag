@@ -1,3 +1,8 @@
-# Build a static Linux binary from Windows: cargo build --release --target x86_64-unknown-linux-musl
+# Static Linux builds link with Rust's own bundled linker, so they need no C
+# toolchain, on Linux or from Windows:
+#   cargo build --release --target x86_64-unknown-linux-musl
 [target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+
+[target.aarch64-unknown-linux-musl]
 linker = "rust-lld"

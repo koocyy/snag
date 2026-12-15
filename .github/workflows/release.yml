@@ -1,0 +1,130 @@
+name: Release
+
+# Push a version tag (git tag v0.2.0 && git push origin v0.2.0) to build every
+# platform and publish a GitHub release. The tag must match the version in
+# Cargo.toml, and CHANGELOG.md needs a section for it (it becomes the notes).
+# Running the workflow by hand from the Actions tab only builds, no release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, test: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, test: true }
+          - { target: aarch64-apple-darwin, os: macos-15, test: true }
+          - { target: x86_64-apple-darwin, os: macos-15, test: false } # built on Apple Silicon, can't run there
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, test: true }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag is $GITHUB_REF_NAME but Cargo.toml says $version"
+            exit 1
+          fi
+
+      - name: Test
+        if: matrix.test
+        run: cargo test --locked --release --target ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          name=snag-${{ matrix.target }}
+          mkdir "$name"
+          cp README.md LICENSE.md CHANGELOG.md "$name/"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp "target/${{ matrix.target }}/release/snag.exe" "$name/"
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            cp "target/${{ matrix.target }}/release/snag" "$name/"
+            tar -czf "$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snag-${{ matrix.target }}
+          path: snag-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum snag-* > SHA256SUMS && cat SHA256SUMS
+
+      - name: Release notes
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # The CHANGELOG.md section for this version...
+          awk -v v="[$version]" '/^## / { if (found) exit; if (index($0, v)) { found = 1; next } } found' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          # ...plus how to install it.
+          cat >> notes.md <<'EOF'
+
+          ## Install
+
+          Linux and macOS:
+
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/koocyy/snag/main/install.sh | sh
+          ```
+
+          Windows (PowerShell):
+
+          ```powershell
+          irm https://raw.githubusercontent.com/koocyy/snag/main/install.ps1 | iex
+          ```
+
+          Or download the file for your system below. `SHA256SUMS` has their checksums.
+          EOF
+          cat notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "snag $GITHUB_REF_NAME" --notes-file notes.md

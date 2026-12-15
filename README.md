@@ -17,6 +17,26 @@ nmap -sV 10.10.11.5 | snag -yn box1   # same, without asking
 
 > Early demo. Expect rough edges and changes.
 
+## Install
+
+Linux and macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/koocyy/snag/main/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/koocyy/snag/main/install.ps1 | iex
+```
+
+Run the same command again to update. The scripts download the latest
+[release](https://github.com/koocyy/snag/releases) for your system, check its checksum,
+and put `snag` in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\snag`, added to
+your PATH). You can also download a release file yourself and put the `snag` program
+anywhere on your PATH.
+
 ## Notes app
 
 | Key | Does |
@@ -55,10 +75,11 @@ Plain Markdown files, one per note:
 
 - Linux: `~/.local/share/snag/notes`
 - Windows: `%APPDATA%\snag\notes`
+- macOS: `~/Library/Application Support/snag/notes`
 
 `snag --dir` prints the folder; set `SNAG_DIR` to use another one.
 
-## Build
+## Build from source
 
 ```bash
 cargo build --release
