@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo-dark-bg.png" alt="snag logo" width="220">
+</p>
+
 # snag
 
 Terminal notes app that can also catch a command's output.
