@@ -1,0 +1,2 @@
+# Keep the logo art byte-exact (it is built into the binary)
+assets/logo.txt -text

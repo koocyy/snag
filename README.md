@@ -31,6 +31,10 @@ nmap -sV 10.10.11.5 | snag -yn box1   # same, without asking
 | `J` / `K` | scroll the preview |
 | `q` | quit |
 
+On launch the logo builds up in the middle of the screen and the app fades in, in
+about a second and a half. Any key skips it; `snag --no-splash` (or `SNAG_NO_SPLASH=1`)
+turns it off.
+
 ## Pipe mode
 
 - Output passes straight through, so `cmd | snag` looks the same as `cmd`.

@@ -5,6 +5,7 @@ mod picker;
 mod prompt;
 mod redact;
 mod screen;
+mod splash;
 mod store;
 mod upstream;
 
@@ -35,6 +36,10 @@ struct Cli {
     /// Print the folder where notes are stored
     #[arg(long)]
     dir: bool,
+
+    /// Open the notes app without the logo animation
+    #[arg(long, env = "SNAG_NO_SPLASH")]
+    no_splash: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -47,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     if std::io::stdin().is_terminal() {
-        app::run(&store)
+        app::run(&store, !cli.no_splash)
     } else {
         capture::run(
             &store,

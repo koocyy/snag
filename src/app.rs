@@ -27,9 +27,12 @@ enum Mode {
     Edit { title: String, editor: Box<TextArea<'static>> },
 }
 
-pub fn run(store: &Store) -> Result<()> {
+pub fn run(store: &Store, splash: bool) -> Result<()> {
     let mut app = App::new(store)?;
     let mut screen = Screen::new(io::stdout())?;
+    if splash {
+        crate::splash::play(&mut screen, |f| app.render(f))?;
+    }
     while !app.quit {
         screen.draw(|f| app.render(f))?;
         let Event::Key(key) = event::read()? else { continue };
