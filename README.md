@@ -70,3 +70,15 @@ From Windows, a static Linux binary (e.g. for Kali on WSL), no Linux toolchain n
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ```
+
+## License
+
+snag is source-available, not open source. It's licensed under the
+[PolyForm Strict License 1.0.0](LICENSE.md):
+
+- **Allowed:** using it for free for personal use, study, hobby projects, research,
+  and at non-profits, schools and public institutions.
+- **Not allowed:** commercial use (including on paid work), selling it, changing it,
+  building other projects from it, or sharing copies. Get it from this repository.
+
+For anything else, ask [@koocyy](https://github.com/koocyy).
