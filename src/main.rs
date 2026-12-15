@@ -3,6 +3,7 @@ mod capture;
 mod keys;
 mod picker;
 mod prompt;
+mod redact;
 mod screen;
 mod store;
 mod upstream;

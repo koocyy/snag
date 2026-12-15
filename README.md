@@ -31,8 +31,12 @@ nmap -sV 10.10.11.5 | snag -yn box1   # same, without asking
 
 - Output passes straight through, so `cmd | snag` looks the same as `cmd`.
 - On Linux the note is titled after the command that fed it (`nmap -sV 10.10.11.5`),
-  including through `sudo`. Commands that finish instantly (like `cat file`) get a
-  timestamp title instead.
+  including through `sudo` and for script tools like `nxc` or impacket. Commands that
+  finish instantly (like `cat file`) get a timestamp title instead.
+- Credentials in that command never reach the title or heading: passwords, hashes,
+  tokens and `user:pass@host` become `•••` (`nxc smb 10.0.0.5 -u admin -p •••`).
+  A secret given as a bare positional argument can't be recognised, so check the title
+  at the prompt. The captured output itself is saved as it is.
 - A title that matches an existing note adds to it. `Tab` cycles through existing notes.
 - Picking lines: `Space` one line, `v` a range, `b` a block (the lines between blank
   lines, e.g. one nmap host), `a` all, `Enter` save, `Esc` back.
