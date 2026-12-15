@@ -1,0 +1,62 @@
+# snag
+
+Terminal notes app that can also catch a command's output.
+
+Use it as a normal notes app, or pipe any command into it: the output shows up
+live as usual, and when the command finishes snag asks whether to save it to a
+note: all of it, or only the lines you pick.
+
+```bash
+snag                              # open your notes
+nmap -sV 10.10.11.5 | snag        # watch the scan, then: y all / p pick lines / n no
+nmap -sV 10.10.11.5 | snag -n box1    # save into the note "box1" (appends)
+nmap -sV 10.10.11.5 | snag -yn box1   # same, without asking
+```
+
+> Early demo. Expect rough edges and changes.
+
+## Notes app
+
+| Key | Does |
+|---|---|
+| `n` | new note |
+| `Enter` | edit in the built-in editor (`Esc` saves and closes, `Ctrl+S` saves) |
+| `E` | open the note in `$VISUAL` / `$EDITOR` |
+| `r` / `d` | rename / delete |
+| `/` | search titles and contents |
+| `J` / `K` | scroll the preview |
+| `q` | quit |
+
+## Pipe mode
+
+- Output passes straight through, so `cmd | snag` looks the same as `cmd`.
+- On Linux the note is titled after the command that fed it (`nmap -sV 10.10.11.5`),
+  including through `sudo`. Commands that finish instantly (like `cat file`) get a
+  timestamp title instead.
+- A title that matches an existing note adds to it. `Tab` cycles through existing notes.
+- Picking lines: `Space` one line, `v` a range, `b` a block (the lines between blank
+  lines, e.g. one nmap host), `a` all, `Enter` save, `Esc` back.
+- `Ctrl+C` stops the command but not snag, so a half-finished scan can still be saved.
+- Colour codes are stripped before saving.
+
+## Where notes live
+
+Plain Markdown files, one per note:
+
+- Linux: `~/.local/share/snag/notes`
+- Windows: `%APPDATA%\snag\notes`
+
+`snag --dir` prints the folder; set `SNAG_DIR` to use another one.
+
+## Build
+
+```bash
+cargo build --release
+```
+
+From Windows, a static Linux binary (e.g. for Kali on WSL), no Linux toolchain needed:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
+```
