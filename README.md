@@ -1,10 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" alt="snag logo" width="220">
+  <img src="assets/logo.png" alt="snag" width="280">
 </p>
 
-# snag
-
-Terminal notes app that can also catch a command's output.
+<p align="center">Terminal notes app that can also catch a command's output.</p>
 
 Use it as a normal notes app, or pipe any command into it: the output shows up
 live as usual, and when the command finishes snag asks whether to save it to a
