@@ -2,16 +2,57 @@
   <img src="assets/logo.png" alt="snag" width="280">
 </p>
 
-<p align="center">Terminal notes app that can also catch a command's output.</p>
+<p align="center">Pipe your tools into notes, and keep only the lines you want.</p>
 
-Use it as a normal notes app, or pipe any command into it: the output shows up
-live as usual, and when the command finishes snag asks whether to save it to a
-note: all of it, or only the lines you pick.
+snag started as a personal project, made for working through TryHackMe rooms and CTFs.
+
+Run a command through snag and its output shows up live, exactly as without it.
+When the command ends, snag asks what to keep: all of it, only the lines you pick, or
+nothing. It goes into a new Markdown note named after the command, or gets added to a
+note you already have:
+
+```text
+$ nmap -sV 10.10.11.5 | snag
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-16 21:04 CET
+Nmap scan report for 10.10.11.5
+Host is up (0.031s latency).
+Not shown: 998 closed tcp ports (reset)
+PORT   STATE SERVICE VERSION
+22/tcp open  ssh     OpenSSH 9.6p1 Ubuntu 3ubuntu13.5 (Ubuntu Linux; protocol 2.0)
+80/tcp open  http    nginx 1.24.0 (Ubuntu)
+Service Info: OS: Linux; CPE: cpe:/o:linux:linux_kernel
+
+Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+Nmap done: 1 IP address (1 host up) scanned in 8.43 seconds
+
+snag ▸ 11 lines from nmap -sV 10.10.11.5
+Save to a note?  y all   p pick lines   n no
+Note title: nmap -sV 10.10.11.5  ↳ new note
+snag: saved 11 lines to "nmap -sV 10.10.11.5"
+```
+
+## Why snag
+
+- **Keep only the lines you want.** A long scan doesn't have to land in your notes
+  whole. Pick single lines, a range, or a whole block, like one nmap host, or save it all.
+- **A new note, or one you already have.** Save it as a new note, or add it to an
+  existing one, like one note per box. `Tab` at the title prompt finds your notes.
+- **No copying from the scrollback.** Output passes straight through, so `cmd | snag`
+  looks the same as `cmd`. snag only speaks up once the command ends.
+- **Notes name themselves.** On Linux the note is titled after the command that fed
+  it, even through `sudo` and for tools like `nxc` or impacket's scripts.
+- **Passwords stay out of titles.** Passwords, hashes and tokens in the command become
+  `•••`: `nxc smb 10.0.0.5 -u admin -p •••`.
+- **Ctrl+C stops the scan, not snag.** A half-finished scan can still be saved.
+- **Clean notes.** Colour codes are stripped and progress bars kept to their final
+  line. Each capture is a section with the command and the time.
+- **Your notes in the terminal.** Browse, search and write notes next to your
+  captures, and make snag look your way in the settings.
 
 ```bash
-snag                              # open your notes
-nmap -sV 10.10.11.5 | snag        # watch the scan, then: y all / p pick lines / n no
-nmap -sV 10.10.11.5 | snag -n box1    # save into the note "box1" (appends)
+snag                                  # open your notes
+nmap -sV 10.10.11.5 | snag            # watch the scan, then keep it
+nmap -sV 10.10.11.5 | snag -n box1    # add it to the note "box1"
 nmap -sV 10.10.11.5 | snag -yn box1   # same, without asking
 ```
 
@@ -36,6 +77,19 @@ Run the same command again to update. The scripts download the latest
 and put `snag` in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\snag`, added to
 your PATH). You can also download a release file yourself and put the `snag` program
 anywhere on your PATH.
+
+## Catching output
+
+- At the prompt: `y` saves it all, `p` picks lines, `n` saves nothing.
+- Picking lines: `Space` one line, `v` a range, `b` a block (the lines between blank
+  lines, e.g. one nmap host), `a` all, `Enter` save, `Esc` back.
+- A title that matches an existing note adds to it, so one note can collect a whole
+  box. `Tab` cycles through existing notes.
+- Naming notes after the command works on Linux. Commands that finish instantly (like
+  `cat file`), and other systems, get a timestamp title instead.
+- A secret given as a bare positional argument can't be recognised, so check the title
+  at the prompt. The captured output itself is saved as it is.
+- To always save without asking, set **Piped output** to "save all" in the settings.
 
 ## Notes app
 
@@ -83,22 +137,6 @@ magenta, red, white or grey, as your terminal's theme draws them.
 They're kept in a plain text file, `settings.conf`, which you can also edit by hand:
 `~/.config/snag/` on Linux, `%APPDATA%\snag\` on Windows,
 `~/Library/Application Support/snag/` on macOS.
-
-## Pipe mode
-
-- Output passes straight through, so `cmd | snag` looks the same as `cmd`.
-- On Linux the note is titled after the command that fed it (`nmap -sV 10.10.11.5`),
-  including through `sudo` and for script tools like `nxc` or impacket. Commands that
-  finish instantly (like `cat file`) get a timestamp title instead.
-- Credentials in that command never reach the title or heading: passwords, hashes,
-  tokens and `user:pass@host` become `•••` (`nxc smb 10.0.0.5 -u admin -p •••`).
-  A secret given as a bare positional argument can't be recognised, so check the title
-  at the prompt. The captured output itself is saved as it is.
-- A title that matches an existing note adds to it. `Tab` cycles through existing notes.
-- Picking lines: `Space` one line, `v` a range, `b` a block (the lines between blank
-  lines, e.g. one nmap host), `a` all, `Enter` save, `Esc` back.
-- `Ctrl+C` stops the command but not snag, so a half-finished scan can still be saved.
-- Colour codes are stripped before saving.
 
 ## Where notes live
 
