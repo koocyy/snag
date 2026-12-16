@@ -1,22 +1,24 @@
-//! The notes app: note list on the left, preview on the right, built-in editor.
+//! The notes app: note list on the left, preview on the right, built-in editor,
+//! and the settings page (in `app/settings_page.rs`).
+
+mod settings_page;
 
 use crate::keys;
-use crate::picker::help_line;
+use crate::look::{self, help_line};
 use crate::screen::Screen;
+use crate::settings::{Dates, ListStyle, Opener, Settings};
 use crate::store::{self, Note, Store};
 use anyhow::{Result, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Text};
+use ratatui::widgets::{ListState, Paragraph, Wrap};
 use ratatui_textarea::TextArea;
 use std::io;
-use std::path::Path;
-use std::time::SystemTime;
-
-const ACCENT: Color = Color::Cyan;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
 
 enum Mode {
     Browse,
@@ -25,16 +27,24 @@ enum Mode {
     Rename(String),
     ConfirmDelete,
     Edit { title: String, editor: Box<TextArea<'static>> },
+    Settings(settings_page::Page),
 }
 
-pub fn run(store: &Store, splash: bool) -> Result<()> {
-    let mut app = App::new(store)?;
+pub fn run(store: &Store, settings: Settings, splash: bool) -> Result<()> {
+    let mut app = App::new(store, settings, Settings::path())?;
     let mut screen = Screen::new(io::stdout())?;
     if splash {
         crate::splash::play(&mut screen, |f| app.render(f))?;
     }
     while !app.quit {
         screen.draw(|f| app.render(f))?;
+        // Wake up in time to hide a message, if one is showing.
+        if let Some(deadline) = app.status_deadline()
+            && !event::poll(deadline.saturating_duration_since(Instant::now()))?
+        {
+            app.status = None;
+            continue;
+        }
         let Event::Key(key) = event::read()? else { continue };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -59,6 +69,9 @@ pub fn run(store: &Store, splash: bool) -> Result<()> {
 
 struct App<'a> {
     store: &'a Store,
+    settings: Settings,
+    /// Where changed settings are saved (None in tests, so they save nothing).
+    settings_file: Option<PathBuf>,
     notes: Vec<Note>,
     /// Indexes into `notes` that match the search.
     shown: Vec<usize>,
@@ -66,14 +79,25 @@ struct App<'a> {
     query: String,
     mode: Mode,
     scroll: u16,
-    status: Option<(String, Color)>,
+    status: Option<Status>,
     quit: bool,
 }
 
+/// A message at the bottom of the screen, like "saved" or an error.
+struct Status {
+    text: String,
+    color: Color,
+    /// Whether it may hide on its own (errors don't).
+    fades: bool,
+    shown: Instant,
+}
+
 impl<'a> App<'a> {
-    fn new(store: &'a Store) -> Result<Self> {
+    fn new(store: &'a Store, settings: Settings, settings_file: Option<PathBuf>) -> Result<Self> {
         let mut app = Self {
             store,
+            settings,
+            settings_file,
             notes: Vec::new(),
             shown: Vec::new(),
             list: ListState::default(),
@@ -87,12 +111,22 @@ impl<'a> App<'a> {
         Ok(app)
     }
 
-    fn info(&mut self, msg: String) {
-        self.status = Some((msg, Color::Green));
+    fn accent(&self) -> Color {
+        self.settings.accent.color()
     }
 
-    fn warn(&mut self, msg: String) {
-        self.status = Some((msg, Color::Red));
+    fn info(&mut self, text: String) {
+        self.status = Some(Status { text, color: Color::Green, fades: true, shown: Instant::now() });
+    }
+
+    fn warn(&mut self, text: String) {
+        self.status = Some(Status { text, color: Color::Red, fades: false, shown: Instant::now() });
+    }
+
+    /// When the message showing now should hide on its own, if it should.
+    fn status_deadline(&self) -> Option<Instant> {
+        let status = self.status.as_ref()?;
+        (status.fades && self.settings.hide_messages).then(|| status.shown + self.settings.hide_after.duration())
     }
 
     /// Re-read notes from disk, keeping `keep` (or the current note) selected.
@@ -141,12 +175,11 @@ impl<'a> App<'a> {
     fn open_editor(&mut self, title: String) {
         let body = self.notes.iter().find(|n| n.title == title).map(|n| n.body.as_str()).unwrap_or("");
         let mut editor = TextArea::new(body.lines().map(str::to_string).collect());
-        editor.set_block(
-            Block::bordered()
-                .border_style(Style::new().fg(ACCENT))
-                .title(format!(" {title} ").bold()),
-        );
+        editor.set_block(look::frame(self.settings.note_box_style, self.accent()).title(format!(" {title} ").bold()));
         editor.set_cursor_line_style(Style::new());
+        if self.settings.line_numbers {
+            editor.set_line_number_style(Style::new().fg(Color::DarkGray));
+        }
         self.mode = Mode::Edit { title, editor: Box::new(editor) };
     }
 
@@ -154,6 +187,11 @@ impl<'a> App<'a> {
     fn handle(&mut self, key: KeyEvent) -> Result<Option<String>> {
         self.status = None;
         let ctrl = keys::ctrl(&key);
+
+        if let Mode::Settings(page) = self.mode {
+            self.settings_key(page, key);
+            return Ok(None);
+        }
 
         if let Mode::Edit { title, editor } = &mut self.mode {
             let save = key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('s'));
@@ -252,7 +290,12 @@ impl<'a> App<'a> {
             KeyCode::Char('K') => self.scroll = self.scroll.saturating_sub(3),
             KeyCode::Char('n') => self.mode = Mode::NewNote(String::new()),
             KeyCode::Char('/') => self.mode = Mode::Search,
-            KeyCode::Enter | KeyCode::Char('e') if title.is_some() => self.open_editor(title?),
+            KeyCode::Char('s') => self.mode = Mode::Settings(settings_page::Page::default()),
+            KeyCode::Enter if title.is_some() => match self.settings.enter {
+                Opener::Builtin => self.open_editor(title?),
+                Opener::Editor => return title,
+            },
+            KeyCode::Char('e') if title.is_some() => self.open_editor(title?),
             KeyCode::Char('E') => return title,
             KeyCode::Char('r') if title.is_some() => self.mode = Mode::Rename(title?),
             KeyCode::Char('d') if title.is_some() => self.mode = Mode::ConfirmDelete,
@@ -283,67 +326,154 @@ impl<'a> App<'a> {
 
     fn render(&mut self, f: &mut Frame) {
         let [body, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(f.area());
-
-        if let Mode::Edit { editor, .. } = &self.mode {
-            f.render_widget(&**editor, body);
-            f.render_widget(help_line(&[("Esc", "save & close"), ("Ctrl+S", "save")]), footer);
-            return;
+        match &self.mode {
+            Mode::Edit { editor, .. } => {
+                let body = look::shadow(f.buffer_mut(), body, self.settings.note_box_style);
+                f.render_widget(&**editor, body);
+                let help = help_line(&[("Esc", "save & close"), ("Ctrl+S", "save")], self.accent(), footer.width);
+                f.render_widget(help, footer);
+            }
+            Mode::Settings(page) => {
+                let page = *page;
+                self.render_settings(f, body, page);
+                f.render_widget(self.settings_footer(footer.width), footer);
+            }
+            _ => {
+                self.render_notes(f, body);
+                f.render_widget(self.footer(footer.width), footer);
+            }
         }
+    }
 
-        let [left, right] = Layout::horizontal([Constraint::Percentage(32), Constraint::Min(20)]).areas(body);
-        self.render_list(f, left);
-        self.render_preview(f, right);
-        f.render_widget(self.footer(), footer);
+    /// The note list and the selected note side by side, drawn as the settings say.
+    fn render_notes(&mut self, f: &mut Frame, area: Rect) {
+        let s = self.settings;
+        let dim = Style::new().fg(Color::DarkGray);
+        let date = self.current().and_then(|n| s.dates.show(n.modified, SystemTime::now()));
+        let title = self.current().map(|n| n.title.clone());
+        let (header, count) = self.header();
+
+        let (list, preview) = if s.boxes {
+            let [left, right] =
+                Layout::horizontal([Constraint::Percentage(s.width.percent()), Constraint::Min(20)]).areas(area);
+            let left = look::shadow(f.buffer_mut(), left, s.list_box_style);
+            let right = look::shadow(f.buffer_mut(), right, s.note_box_style);
+            let list_box = look::frame(s.list_box_style, s.list_box.color())
+                .title(format!(" {header} "))
+                .title_top(Line::from(format!(" {count} ").dark_gray()).right_aligned());
+            let mut note_box = look::frame(s.note_box_style, s.note_box.color());
+            if let Some(title) = &title {
+                note_box = note_box.title(format!(" {title} "));
+            }
+            if let Some(date) = &date {
+                note_box = note_box.title_top(Line::from(format!(" {date} ").dark_gray()).right_aligned());
+            }
+            let (list, preview) = (list_box.inner(left), note_box.inner(right));
+            f.render_widget(list_box, left);
+            f.render_widget(note_box, right);
+            let list = if s.style == ListStyle::Table {
+                let [head, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(list);
+                f.render_widget(self.table_head(head.width), head);
+                rest
+            } else {
+                list
+            };
+            (list, preview)
+        } else {
+            let [left, rule, right] = Layout::horizontal([
+                Constraint::Percentage(s.width.percent()),
+                Constraint::Length(1),
+                Constraint::Min(20),
+            ])
+            .areas(area);
+            f.render_widget(Paragraph::new(vec![Line::from("│"); rule.height as usize]).style(dim), rule);
+
+            let [head, sub, list] =
+                Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(left);
+            let (h, c) = look::fit(&header, &count, (head.width as usize).saturating_sub(2));
+            f.render_widget(Line::from(vec![" ".into(), h.into(), c.dark_gray(), " ".into()]), head);
+            if s.style == ListStyle::Table {
+                f.render_widget(self.table_head(sub.width), sub);
+            }
+
+            let [_, right, _] =
+                Layout::horizontal([Constraint::Length(2), Constraint::Min(0), Constraint::Length(1)]).areas(right);
+            let [top, _, preview] =
+                Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(right);
+            if let Some(title) = &title {
+                let (t, d) = look::fit(title, date.as_deref().unwrap_or(""), top.width as usize);
+                f.render_widget(Line::from(vec![t.bold(), d.dark_gray()]), top);
+            }
+            (list, preview)
+        };
+        self.render_list(f, list);
+        f.render_widget(self.preview(), preview);
+    }
+
+    /// The list's heading and count: "notes" and "12", or the search and "3 of 12".
+    fn header(&self) -> (String, String) {
+        if self.query.is_empty() {
+            ("notes".to_string(), self.notes.len().to_string())
+        } else {
+            (format!("matching \"{}\"", self.query), format!("{} of {}", self.shown.len(), self.notes.len()))
+        }
+    }
+
+    fn table_head(&self, width: u16) -> Line<'static> {
+        let dates = self.settings.dates;
+        let label = if dates.width() >= 8 { "modified" } else { "age" };
+        let (t, m) = look::fit("", &table_meta(dates, "lines", label), (width as usize).saturating_sub(2));
+        Line::from(format!(" {t}{m} ")).dark_gray()
     }
 
     fn render_list(&mut self, f: &mut Frame, area: Rect) {
-        let items: Vec<ListItem> = self
-            .shown
-            .iter()
-            .map(|&i| {
-                let note = &self.notes[i];
-                ListItem::new(Line::from(vec![
-                    Span::raw(note.title.as_str()),
-                    Span::raw("  "),
-                    short_date(note.modified).dark_gray(),
-                ]))
-            })
-            .collect();
-        let title = if self.query.is_empty() {
-            format!(" snag · {} notes ", self.notes.len())
-        } else {
-            format!(" snag · {} of {} match \"{}\" ", self.shown.len(), self.notes.len(), self.query)
-        };
-        let list = List::new(items)
-            .block(Block::bordered().border_style(Style::new().fg(ACCENT)).title(title.bold()))
-            .highlight_style(Style::new().bg(Color::DarkGray).add_modifier(Modifier::BOLD))
-            .highlight_symbol("› ");
-        f.render_stateful_widget(list, area, &mut self.list);
-    }
+        let Some(selected) = self.list.selected() else { return };
+        let s = self.settings;
+        let two_line = s.style == ListStyle::TwoLine;
+        let fits = (area.height as usize / if two_line { 2 } else { 1 }).max(1);
+        let top = self.list.offset().min(selected).max((selected + 1).saturating_sub(fits));
+        *self.list.offset_mut() = top;
 
-    fn render_preview(&self, f: &mut Frame, area: Rect) {
-        let block = Block::bordered().border_style(Style::new().fg(Color::DarkGray));
-        let preview = match self.current() {
-            Some(note) => {
-                let block = block.title(format!(" {} ", note.title));
-                if note.body.trim().is_empty() {
-                    Paragraph::new("(empty: press Enter to write)".dark_gray()).block(block)
-                } else {
-                    Paragraph::new(note.body.replace('\t', "    "))
-                        .block(block)
-                        .wrap(Wrap { trim: false })
-                        .scroll((self.scroll, 0))
-                }
+        let now = SystemTime::now();
+        let width = area.width as usize;
+        let mut lines = Vec::new();
+        for (row, &i) in self.shown.iter().enumerate().skip(top).take(fits) {
+            let note = &self.notes[i];
+            let mark = look::mark(s.style, row == selected, s.accent.color());
+            let date = s.dates.show(note.modified, now).unwrap_or_default();
+            let meta = if s.style == ListStyle::Table {
+                table_meta(s.dates, &note.body.lines().count().to_string(), &date)
+            } else {
+                date
+            };
+            lines.push(look::row(&mark, &note.title, &meta, width));
+            if two_line {
+                let under = look::Mark { title: Style::new().fg(Color::DarkGray), ..mark };
+                lines.push(look::row(&under, &summary(&note.body), "", width));
             }
-            None if self.notes.is_empty() => Paragraph::new(welcome()).block(block),
-            None => Paragraph::new("No notes match.".dark_gray()).block(block),
-        };
-        f.render_widget(preview, area);
+        }
+        f.render_widget(Paragraph::new(lines), area);
     }
 
-    fn footer(&self) -> Line<'_> {
+    fn preview(&self) -> Paragraph<'_> {
+        match self.current() {
+            Some(note) if note.body.trim().is_empty() => Paragraph::new("(empty: press Enter to write)".dark_gray()),
+            Some(note) => {
+                Paragraph::new(note.body.replace('\t', "    ")).wrap(Wrap { trim: false }).scroll((self.scroll, 0))
+            }
+            None if self.notes.is_empty() => Paragraph::new(welcome(self.accent())),
+            None => Paragraph::new("No notes match.".dark_gray()),
+        }
+    }
+
+    fn status_line(&self) -> Option<Line<'static>> {
+        self.status.as_ref().map(|s| Line::from(format!(" {}", s.text).fg(s.color)))
+    }
+
+    fn footer(&self, width: u16) -> Line<'_> {
+        let accent = self.accent();
         let input = |label: &'static str, text: &str| {
-            Line::from(vec![format!(" {label}").cyan().bold(), Span::raw(text.to_string()), "█".into()])
+            Line::from(vec![format!(" {label}").fg(accent).bold(), text.to_string().into(), "█".into()])
         };
         match &self.mode {
             Mode::Search => input("search: ", &self.query),
@@ -354,35 +484,61 @@ impl<'a> App<'a> {
                 "y".bold(),
                 " yes, any other key keeps it".into(),
             ]),
-            _ => match &self.status {
-                Some((msg, color)) => Line::from(format!(" {msg}").fg(*color)),
-                None => help_line(&[
-                    ("n", "new"),
-                    ("Enter", "edit"),
-                    ("E", "$EDITOR"),
-                    ("r", "rename"),
-                    ("d", "delete"),
-                    ("/", "search"),
-                    ("J/K", "scroll"),
-                    ("q", "quit"),
-                ]),
+            _ => match self.status_line() {
+                Some(line) => line,
+                None if !self.settings.hints => Line::default(),
+                None => help_line(
+                    &[
+                        ("n", "new"),
+                        ("Enter", "edit"),
+                        ("E", "$EDITOR"),
+                        ("r", "rename"),
+                        ("d", "delete"),
+                        ("/", "search"),
+                        ("s", "settings"),
+                        ("J/K", "scroll"),
+                        ("q", "quit"),
+                    ],
+                    accent,
+                    width,
+                ),
             },
         }
     }
 }
 
-fn welcome() -> Text<'static> {
+/// The right-hand columns of the table style: line count, then the date.
+fn table_meta(dates: Dates, lines: &str, date: &str) -> String {
+    if dates == Dates::Off {
+        format!("{lines:>5}")
+    } else {
+        format!("{lines:>5}  {date:<w$}", w = dates.width())
+    }
+}
+
+/// One line about a note for the two-line style: how many captures it holds,
+/// or else its first line of text.
+fn summary(body: &str) -> String {
+    let captures = body.lines().filter(|l| l.starts_with("## ")).count();
+    if captures > 0 {
+        let s = if captures == 1 { "" } else { "s" };
+        return format!("{captures} capture{s}, {} lines", body.lines().count());
+    }
+    body.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.trim_start_matches("- [ ] ").trim_start_matches("- [x] ").trim_start_matches("- ").replace('\t', " "))
+        .unwrap_or_else(|| "empty".to_string())
+}
+
+fn welcome(accent: Color) -> Text<'static> {
     Text::from(vec![
         Line::from("No notes yet.".bold()),
         Line::from(""),
-        Line::from(vec!["  n".cyan().bold(), "            write a note".into()]),
-        Line::from(vec!["  cmd | snag".cyan().bold(), "   save a command's output, e.g.".into()]),
+        Line::from(vec!["  n".fg(accent).bold(), "            write a note".into()]),
+        Line::from(vec!["  cmd | snag".fg(accent).bold(), "   save a command's output, e.g.".into()]),
         Line::from("               nmap -sV 10.0.0.5 | snag".dark_gray()),
     ])
-}
-
-fn short_date(t: SystemTime) -> String {
-    chrono::DateTime::<chrono::Local>::from(t).format("%b %d %H:%M").to_string()
 }
 
 /// Open a note in $VISUAL / $EDITOR (falls back to nano, or notepad on Windows).
@@ -403,13 +559,18 @@ fn open_in_editor(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{Choice, Field};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::KeyModifiers;
 
-    #[test]
-    fn renders_list_preview_and_help() {
+    fn sample_store() -> Store {
+        // Tests run in parallel, and two can start within the same clock tick.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
-        let store = Store::at(std::env::temp_dir().join(format!("snag-ui-{nanos}"))).unwrap();
+        let dir = format!("snag-ui-{}-{nanos}-{n}", std::process::id());
+        let store = Store::at(std::env::temp_dir().join(dir)).unwrap();
         store.write("todo", "- try snag on the next box\n").unwrap();
         // Make "todo" clearly older: Linux file times can tie for files written back to back.
         let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
@@ -417,14 +578,176 @@ mod tests {
         store
             .append("box1", &store::capture_block("nmap -sV 10.10.11.5", &["22/tcp open ssh".to_string()]))
             .unwrap();
-        let mut app = App::new(&store).unwrap();
+        store
+    }
+
+    fn screen(app: &mut App) -> String {
         let mut term = Terminal::new(TestBackend::new(90, 12)).unwrap();
         term.draw(|f| app.render(f)).unwrap();
-        let screen = format!("{}", term.backend());
+        format!("{}", term.backend())
+    }
+
+    fn press(app: &mut App, keys: &str) {
+        for c in keys.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                '\x1b' => KeyCode::Esc,
+                '\t' => KeyCode::Tab,
+                c => KeyCode::Char(c),
+            };
+            app.handle(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+        }
+    }
+
+    #[test]
+    fn renders_list_preview_and_help() {
+        let store = sample_store();
+        let mut app = App::new(&store, Settings::default(), None).unwrap();
+        let screen = screen(&mut app);
         println!("{screen}");
-        assert!(screen.contains("snag · 2 notes"));
+        assert!(screen.contains("notes"));
         assert!(screen.contains("22/tcp open ssh"));
-        assert!(screen.contains("search"));
+        assert!(screen.contains("settings"));
         std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn every_style_shows_both_notes_with_and_without_boxes() {
+        let store = sample_store();
+        for style in ListStyle::ALL {
+            for boxes in [false, true] {
+                let settings = Settings { style: *style, boxes, ..Settings::default() };
+                let mut app = App::new(&store, settings, None).unwrap();
+                let screen = screen(&mut app);
+                println!("{style:?} boxes={boxes}\n{screen}");
+                assert!(screen.contains("box1") && screen.contains("todo"), "{style:?} boxes={boxes}");
+            }
+        }
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn settings_page_changes_the_list_style() {
+        let store = sample_store();
+        let mut app = App::new(&store, Settings::default(), None).unwrap();
+        press(&mut app, "s");
+        let page = screen(&mut app);
+        println!("{page}");
+        assert!(page.contains("visuals") && page.contains("tweaks"));
+        assert!(page.contains("Selector") && page.contains("arrow"));
+        assert!(page.contains("List box style") && page.contains("plain  ┌─┐"));
+        assert!(page.contains("List box colour") && page.contains("Note box colour"));
+
+        press(&mut app, "l");
+        assert_eq!(app.settings.style, ListStyle::Reverse, "arrow is last, so the next one wraps around");
+        press(&mut app, "\t");
+        let page = screen(&mut app);
+        println!("{page}");
+        assert!(page.contains("Launch animation"));
+        press(&mut app, "jl");
+        assert_eq!(app.settings.enter, Opener::Editor);
+
+        press(&mut app, "\x1b");
+        assert!(matches!(app.mode, Mode::Browse));
+        assert!(!app.quit);
+        // Enter now hands the note to $EDITOR.
+        let opened = app.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(opened.as_deref(), Some("box1"));
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn settings_page_at_full_size_shows_help_preview_and_file() {
+        let store = sample_store();
+        let file = store.dir().join("settings.conf");
+        for boxes in [false, true] {
+            let settings = Settings { boxes, ..Settings::default() };
+            let mut app = App::new(&store, settings, Some(file.clone())).unwrap();
+            press(&mut app, "s");
+            let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+            term.draw(|f| app.render(f)).unwrap();
+            let page = format!("{}", term.backend());
+            println!("boxes={boxes}\n{page}");
+            assert!(page.contains("How the selected note is marked"));
+            assert!(page.contains("A › on a grey bar"));
+            assert!(page.contains("saved in"));
+            assert!(page.contains("22/tcp open ssh"), "the preview shows the selected note");
+        }
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn every_box_style_shows_both_notes() {
+        use crate::settings::BoxStyle;
+        let store = sample_store();
+        for style in BoxStyle::ALL {
+            let settings = Settings { list_box_style: *style, note_box_style: *style, ..Settings::default() };
+            let mut app = App::new(&store, settings, None).unwrap();
+            let screen = screen(&mut app);
+            println!("{style:?}\n{screen}");
+            assert!(screen.contains("box1") && screen.contains("todo"), "{style:?}");
+            assert!(screen.contains("22/tcp open ssh"), "{style:?}");
+        }
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn boxes_take_their_own_colours() {
+        use crate::settings::Colour;
+        let store = sample_store();
+        let corners = |settings: Settings| {
+            let mut app = App::new(&store, settings, None).unwrap();
+            let mut term = Terminal::new(TestBackend::new(90, 12)).unwrap();
+            term.draw(|f| app.render(f)).unwrap();
+            let buf = term.backend().buffer();
+            // Top-left corner of the list box, and of the note box after it.
+            let note_x = (0..90).rev().find(|&x| buf[(x, 0)].symbol() == "┌").unwrap();
+            (buf[(0, 0)].fg, buf[(note_x, 0)].fg)
+        };
+        assert_eq!(corners(Settings::default()), (Color::Cyan, Color::DarkGray));
+        let mine = Settings { list_box: Colour::Red, note_box: Colour::Yellow, ..Settings::default() };
+        assert_eq!(corners(mine), (Color::Red, Color::Yellow));
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn saved_messages_hide_on_their_own_but_errors_stay() {
+        use crate::settings::HideAfter;
+        let store = sample_store();
+        let settings = Settings { hide_after: HideAfter::Five, ..Settings::default() };
+        let mut app = App::new(&store, settings, None).unwrap();
+
+        app.info("saved \"box1\"".to_string());
+        let shown = app.status.as_ref().unwrap().shown;
+        assert_eq!(app.status_deadline(), Some(shown + std::time::Duration::from_secs(5)));
+        assert!(screen(&mut app).contains("saved \"box1\""));
+
+        app.settings.hide_messages = false;
+        assert_eq!(app.status_deadline(), None, "turned off, it waits for a key");
+
+        app.settings.hide_messages = true;
+        app.warn("can't save".to_string());
+        assert_eq!(app.status_deadline(), None, "errors stay until a key");
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn changed_settings_are_saved() {
+        let store = sample_store();
+        let file = store.dir().join("conf").join("settings.conf");
+        let mut app = App::new(&store, Settings::default(), Some(file.clone())).unwrap();
+        press(&mut app, "sjl");
+        let saved = Settings::parse(&std::fs::read_to_string(&file).unwrap());
+        assert!(!saved.boxes);
+        assert_eq!(saved, app.settings);
+        assert_eq!(Field::Boxes.shown(&saved), "off");
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn summaries_count_captures_or_quote_the_first_line() {
+        assert_eq!(summary("## nmap\n*x*\n\n```text\n22/tcp\n```\n"), "1 capture, 6 lines");
+        assert_eq!(summary("# creds\n\n- [ ] web: admin\n"), "web: admin");
+        assert_eq!(summary(""), "empty");
     }
 }

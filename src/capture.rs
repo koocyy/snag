@@ -4,6 +4,7 @@
 //! ends, snag asks whether to keep it (all of it, or only the lines you pick)
 //! and appends it to a note.
 
+use crate::settings::Settings;
 use crate::store::{self, Store};
 use crate::{picker, prompt, upstream};
 use anyhow::Result;
@@ -16,7 +17,7 @@ pub struct Options {
     pub yes: bool,
 }
 
-pub fn run(store: &Store, opts: Options) -> Result<()> {
+pub fn run(store: &Store, settings: &Settings, opts: Options) -> Result<()> {
     // Ctrl+C in a pipeline hits every command in it. Let the command die but keep
     // snag alive, so a scan you stopped early can still be saved.
     let interrupted = Arc::new(AtomicBool::new(false));
@@ -50,10 +51,10 @@ pub fn run(store: &Store, opts: Options) -> Result<()> {
     }
 
     let chosen = loop {
-        match prompt::choose(&summary)? {
+        match prompt::choose(&summary, settings.accent.term_color())? {
             prompt::Choice::All => break lines,
             prompt::Choice::Pick => {
-                if let Some(picked) = picker::pick(&lines, &source)? {
+                if let Some(picked) = picker::pick(&lines, &source, settings)? {
                     break picked;
                 }
             }

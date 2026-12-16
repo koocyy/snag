@@ -1527,6 +1527,7 @@ dependencies = [
  "dirs",
  "ratatui",
  "ratatui-textarea",
+ "unicode-width",
 ]
 
 [[package]]

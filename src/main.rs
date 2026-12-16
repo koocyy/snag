@@ -1,10 +1,12 @@
 mod app;
 mod capture;
 mod keys;
+mod look;
 mod picker;
 mod prompt;
 mod redact;
 mod screen;
+mod settings;
 mod splash;
 mod store;
 mod upstream;
@@ -22,7 +24,8 @@ use std::io::IsTerminal;
   nmap -sV 10.0.0.5 | snag -n box1   save into the note \"box1\" (appends)
   nmap -sV 10.0.0.5 | snag -yn box1  same, without asking
 
-Notes are plain Markdown files. Set SNAG_DIR to keep them somewhere else."
+Notes are plain Markdown files. Set SNAG_DIR to keep them somewhere else.
+Press s in the notes app for settings."
 )]
 struct Cli {
     /// Note to save piped output to (appends if it already exists)
@@ -45,6 +48,7 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let store = store::Store::open()?;
+    let settings = settings::Settings::load();
 
     if cli.dir {
         println!("{}", store.dir().display());
@@ -52,13 +56,14 @@ fn main() -> anyhow::Result<()> {
     }
 
     if std::io::stdin().is_terminal() {
-        app::run(&store, !cli.no_splash)
+        app::run(&store, settings, !cli.no_splash && settings.splash)
     } else {
         capture::run(
             &store,
+            &settings,
             capture::Options {
                 note: cli.note,
-                yes: cli.yes,
+                yes: cli.yes || settings.piped == settings::Piped::SaveAll,
             },
         )
     }

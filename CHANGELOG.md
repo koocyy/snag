@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+- **Settings.** Press `s` in the notes list. Visuals: six selector styles with a live
+  preview, boxes on or off, the style and colour of each box (19 box styles, from
+  rounded and double lines to half blocks and a drop shadow), the accent colour,
+  date format, list width and key hints. Tweaks: the launch animation, what `Enter` opens, line
+  numbers in the editor, saving piped output without asking, and how long messages
+  stay. They're kept in `settings.conf` in snag's config folder.
+- Messages like "saved" hide on their own after 3 seconds. Errors stay until the next key.
+- Dates in the note list line up in a column.
+- The line picker in pipe mode follows the selector style, the list box style and the
+  accent colour. The editor follows the note box style.
+- Key hints that don't fit the terminal are left out instead of cut off.
+
 ## [0.1.0] - 2026-12-15
 
 The first release.

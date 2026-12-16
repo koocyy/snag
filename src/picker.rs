@@ -1,20 +1,23 @@
 //! Full-screen line picker for pipe mode: choose which lines of the output to keep.
 
 use crate::keys;
+use crate::look::{self, help_line};
 use crate::screen::Screen;
+use crate::settings::{ListStyle, Settings};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 use std::io;
 
 /// The lines the user picked, in order, or None if they backed out.
-pub fn pick(lines: &[String], source: &str) -> Result<Option<Vec<String>>> {
+pub fn pick(lines: &[String], source: &str, settings: &Settings) -> Result<Option<Vec<String>>> {
     let mut screen = Screen::new(io::stderr())?;
     let mut picker = Picker::new(lines);
+    picker.settings = *settings;
     loop {
         screen.draw(|f| picker.render(f, source))?;
         let Event::Key(key) = event::read()? else { continue };
@@ -45,6 +48,8 @@ struct Picker<'a> {
     anchor: Option<usize>,
     page: usize,
     message: &'static str,
+    /// For the list style and the accent colour.
+    settings: Settings,
 }
 
 impl<'a> Picker<'a> {
@@ -57,6 +62,7 @@ impl<'a> Picker<'a> {
             anchor: None,
             page: 20,
             message: "",
+            settings: Settings::default(),
         }
     }
 
@@ -119,7 +125,14 @@ impl<'a> Picker<'a> {
 
     fn render(&mut self, f: &mut Frame, source: &str) {
         let [body, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(f.area());
-        let height = body.height.saturating_sub(2) as usize;
+        let accent = self.settings.accent.color();
+        let body = look::shadow(f.buffer_mut(), body, self.settings.list_box_style);
+        let counter = format!(" {} of {} lines picked ", self.count(), self.lines.len());
+        let block = look::frame(self.settings.list_box_style, accent)
+            .title(format!(" snag · pick what to keep · {source} ").bold())
+            .title_top(Line::from(counter).right_aligned());
+        let inner = block.inner(body);
+        let height = inner.height as usize;
         self.page = height.max(1);
         if self.cursor < self.top {
             self.top = self.cursor;
@@ -130,33 +143,36 @@ impl<'a> Picker<'a> {
 
         let range = self.anchor.map(|a| (a.min(self.cursor), a.max(self.cursor)));
         let end = self.lines.len().min(self.top + height);
+        // Output lines are one row each, so the two-line style marks them like bar.
+        let style = match self.settings.style {
+            ListStyle::TwoLine => ListStyle::Bar,
+            style => style,
+        };
+        let inner = inner.width as usize;
         let rows: Vec<Line> = (self.top..end)
             .map(|i| {
-                let here = i == self.cursor;
+                let mark = look::mark(style, i == self.cursor, accent);
                 let picked = self.picked[i];
-                let mut style = Style::new();
-                if picked {
-                    style = style.fg(Color::Green);
-                }
+                let mut row = Style::new();
                 if range.is_some_and(|(a, b)| (a..=b).contains(&i)) {
-                    style = style.bg(Color::DarkGray);
+                    row = row.bg(Color::DarkGray);
                 }
-                if here {
-                    style = style.add_modifier(Modifier::BOLD);
+                let mut text = Style::new();
+                if picked {
+                    text = text.fg(Color::Green);
                 }
+                // Padded to the edge, so a highlighted row is highlighted all the way.
+                let width = inner.saturating_sub(mark.prefix.width() + 1);
+                let line = look::pad(&self.lines[i].replace('\t', "    "), width);
                 Line::from(vec![
-                    if here { "›".cyan().bold() } else { " ".into() },
+                    mark.prefix,
                     if picked { "▌".green() } else { " ".into() },
-                    Span::styled(self.lines[i].replace('\t', "    "), style),
+                    Span::styled(line, text.patch(mark.title)),
                 ])
+                .style(row.patch(mark.row))
             })
             .collect();
 
-        let counter = format!(" {} of {} lines picked ", self.count(), self.lines.len());
-        let block = Block::bordered()
-            .border_style(Style::new().fg(Color::Cyan))
-            .title(format!(" snag · pick what to keep · {source} ").bold())
-            .title_top(Line::from(counter).right_aligned());
         f.render_widget(Paragraph::new(rows).block(block), body);
 
         let help = if !self.message.is_empty() {
@@ -171,14 +187,11 @@ impl<'a> Picker<'a> {
                 "   Esc cancel range".dark_gray(),
             ])
         } else {
-            help_line(&[
-                ("Space", "pick line"),
-                ("v", "range"),
-                ("b", "block"),
-                ("a", "all"),
-                ("Enter", "save"),
-                ("Esc", "back"),
-            ])
+            help_line(
+                &[("Space", "pick line"), ("v", "range"), ("b", "block"), ("a", "all"), ("Enter", "save"), ("Esc", "back")],
+                accent,
+                footer.width,
+            )
         };
         f.render_widget(Paragraph::new(help), footer);
     }
@@ -202,14 +215,6 @@ fn block_around(lines: &[String], i: usize) -> (usize, usize) {
     (start, end)
 }
 
-pub fn help_line(pairs: &[(&'static str, &'static str)]) -> Line<'static> {
-    let mut spans = Vec::new();
-    for (key, what) in pairs {
-        spans.push(format!(" {key}").cyan().bold());
-        spans.push(format!(" {what} ").dark_gray());
-    }
-    Line::from(spans)
-}
 
 #[cfg(test)]
 mod tests {
@@ -281,5 +286,27 @@ mod render_tests {
         println!("{screen}");
         assert!(screen.contains("1 of 3 lines picked"));
         assert!(screen.contains("▌22/tcp open"));
+    }
+
+    #[test]
+    fn follows_the_list_style() {
+        use crate::settings::Choice;
+        let l: Vec<String> = ["PORT   STATE", "22/tcp open", "80/tcp open"].map(String::from).to_vec();
+        for style in ListStyle::ALL {
+            let mut p = Picker::new(&l);
+            p.settings.style = *style;
+            p.picked[1] = true;
+            p.cursor = 1;
+            let mut term = Terminal::new(TestBackend::new(40, 6)).unwrap();
+            term.draw(|f| p.render(f, "nmap")).unwrap();
+            let screen = format!("{}", term.backend());
+            println!("{style:?}\n{screen}");
+            let marker = match style {
+                ListStyle::Arrow => "› ▌22/tcp open",
+                ListStyle::Bar | ListStyle::TwoLine => "▌ ▌22/tcp open",
+                _ => " ▌22/tcp open",
+            };
+            assert!(screen.contains(marker), "{style:?}");
+        }
     }
 }

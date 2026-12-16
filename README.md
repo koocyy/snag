@@ -42,16 +42,47 @@ anywhere on your PATH.
 | Key | Does |
 |---|---|
 | `n` | new note |
-| `Enter` | edit in the built-in editor (`Esc` saves and closes, `Ctrl+S` saves) |
+| `Enter` / `e` | edit in the built-in editor (`Esc` saves and closes, `Ctrl+S` saves) |
 | `E` | open the note in `$VISUAL` / `$EDITOR` |
 | `r` / `d` | rename / delete |
 | `/` | search titles and contents |
 | `J` / `K` | scroll the preview |
+| `s` | settings |
 | `q` | quit |
 
 On launch the logo builds up in the middle of the screen and the app fades in, in
 about a second and a half. Any key skips it; `snag --no-splash` (or `SNAG_NO_SPLASH=1`)
-turns it off.
+or the settings turn it off.
+
+## Settings
+
+Press `s` in the notes list. `Tab` switches between the two tabs, `←` `→` change a
+setting, and changes are saved right away. Colours are cyan, green, yellow, blue,
+magenta, red, white or grey, as your terminal's theme draws them.
+
+| Visuals | |
+|---|---|
+| Selector | how the selected note is marked: `arrow`, `reverse`, `bar`, `table`, `two-line` or `tint`, with a live preview |
+| Boxes | boxes around the list and the note, or a line between them |
+| List box style, Note box style | the lines of each box: plain, rounded, double, thick, double top, double sides, dashed, dotted, heavy dashed, ascii, half block, inset, thin, solid, blocky, corners, top line, left bar or shadow |
+| List box colour, Note box colour | the colour of each box |
+| Accent colour | colour of the selection, the keys and the editor frame |
+| Dates | `Dec 16 10:57`, `12-16 10:57`, an age like `2h`, or none |
+| List width | narrow, normal, wide or half the screen |
+| Key hints | the keys at the bottom of the notes list |
+
+| Tweaks | |
+|---|---|
+| Launch animation | on or off |
+| Enter opens | the built-in editor or `$EDITOR` (`e` and `E` always open one each) |
+| Line numbers | in the built-in editor |
+| Piped output | ask, or save everything without asking, like `-y` |
+| Hide messages | hide messages like "saved" after a while; off, they stay until the next key |
+| Hide after | 1, 2, 3, 5 or 10 seconds |
+
+They're kept in a plain text file, `settings.conf`, which you can also edit by hand:
+`~/.config/snag/` on Linux, `%APPDATA%\snag\` on Windows,
+`~/Library/Application Support/snag/` on macOS.
 
 ## Pipe mode
 

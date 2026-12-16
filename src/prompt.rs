@@ -8,7 +8,7 @@ use anyhow::Result;
 use ratatui::crossterm::cursor::{MoveToColumn, RestorePosition, SavePosition};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::crossterm::queue;
-use ratatui::crossterm::style::{Print, PrintStyledContent, Stylize};
+use ratatui::crossterm::style::{Color, Print, PrintStyledContent, Stylize};
 use ratatui::crossterm::terminal::{self, Clear, ClearType};
 use std::io::{self, Write};
 
@@ -52,13 +52,13 @@ fn is_cancel(key: &KeyEvent) -> bool {
     key.code == KeyCode::Esc || (keys::ctrl(key) && key.code == KeyCode::Char('c'))
 }
 
-pub fn choose(summary: &str) -> Result<Choice> {
+pub fn choose(summary: &str, accent: Color) -> Result<Choice> {
     let _raw = RawMode::on()?;
     let mut err = io::stderr();
     queue!(
         err,
         Print("\r\n"),
-        PrintStyledContent(format!("snag ▸ {summary}").cyan().bold()),
+        PrintStyledContent(format!("snag ▸ {summary}").with(accent).bold()),
         Print("\r\nSave to a note?  "),
         PrintStyledContent("y".bold()),
         Print(" all   "),
