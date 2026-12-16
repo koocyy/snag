@@ -208,12 +208,7 @@ pub fn run() -> Result<()> {
     // below is a rename, and it can run there (some systems don't let
     // programs run from the temp folder).
     let staged = dir.join(if cfg!(windows) { "snag.new.exe" } else { ".snag.new" });
-    fs::copy(&new, &staged).map_err(|e| no_write(dir, e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    }
+    write_new(&staged, &fs::read(&new)?).map_err(|e| no_write(dir, e))?;
     if !starts(&staged) {
         let _ = fs::remove_file(&staged);
         bail!("the new version doesn't start on this system. Nothing was changed.");
@@ -241,6 +236,21 @@ fn swap(exe: &Path, staged: &Path) -> Result<()> {
         fs::rename(staged, exe).map_err(|e| no_write(exe.parent().unwrap_or(exe), e))?;
     }
     Ok(())
+}
+
+/// Writes a new program file. Anything already at `path` is removed first and
+/// the file is created afresh, so a leftover link there can't redirect it.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = fs::remove_file(path);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o755);
+    }
+    options.open(path)?.write_all(bytes)
 }
 
 fn old_exe(exe: &Path) -> PathBuf {
@@ -361,15 +371,31 @@ fn no_window(_cmd: &mut Command) {
     }
 }
 
-/// A temp folder that's deleted when dropped.
+/// A temp folder that's deleted when dropped. It's always new and, on Unix,
+/// only its owner can get into it, so nobody else on the machine can swap the
+/// download between its checksum check and the install.
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Result<Self> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let path = env::temp_dir().join(format!("snag-update-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(Self(path))
+        let base = env::temp_dir();
+        for attempt in 0..100 {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+            let path = base.join(format!("snag-update-{}-{nanos}-{attempt}", std::process::id()));
+            #[cfg(unix)]
+            let created = {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(&path)
+            };
+            #[cfg(not(unix))]
+            let created = fs::DirBuilder::new().create(&path);
+            match created {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+            }
+        }
+        bail!("couldn't make a temp folder in {}", base.display())
     }
 }
 
@@ -414,6 +440,42 @@ mod tests {
         assert_eq!(checksum_for(sums, "snag-x86_64-pc-windows-msvc.zip").as_deref(), Some("bbb222"));
         assert_eq!(checksum_for(sums, "snag-aarch64-apple-darwin.tar.gz"), None);
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn temp_folders_are_new_and_private() {
+        let a = TempDir::new().unwrap();
+        let b = TempDir::new().unwrap();
+        assert_ne!(a.0, b.0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&a.0).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let path = a.0.clone();
+        drop(a);
+        assert!(!path.exists(), "deleted when dropped");
+    }
+
+    #[test]
+    fn new_program_files_replace_what_was_there() {
+        let dir = temp("write");
+        let path = dir.join("staged");
+        fs::write(&path, "old").unwrap();
+        write_new(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            // A planted link is replaced, not followed.
+            let target = dir.join("target");
+            fs::write(&target, "keep").unwrap();
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            write_new(&path, b"new").unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"keep");
+            assert!(!fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn temp(tag: &str) -> PathBuf {
