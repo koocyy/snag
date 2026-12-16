@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] your-way - 2026-12-16
 
 - **Settings.** Press `s` in the notes list. Visuals: six selector styles with a live
   preview, boxes on or off, the style and colour of each box (19 box styles, from
