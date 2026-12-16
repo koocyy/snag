@@ -630,7 +630,7 @@ impl Field {
             Field::Hints => "The keys at the bottom of the notes list.",
             Field::Splash => "The logo when snag opens. --no-splash also turns it off.",
             Field::UpdateNotice => {
-                "When a newer snag is out, say so when snag opens. To know, snag asks GitHub once a day. Off: snag never goes online."
+                "When a newer snag is out, say so when snag opens. To know, snag asks GitHub each time it opens, in the background. Off: snag never goes online."
             }
             Field::Enter => "Where Enter opens a note. e always opens the built-in editor, E always $EDITOR.",
             Field::LineNumbers => "Line numbers in the built-in editor.",

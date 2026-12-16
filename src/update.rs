@@ -17,7 +17,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,8 +25,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// e.g. a `file://` folder in tests.
 const RELEASES: &str = "https://github.com/koocyy/snag/releases/latest/download";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-/// How often the update notice asks for news, in seconds.
-const DAY: u64 = 24 * 60 * 60;
 
 /// The build `snag update` downloads for this system, as the release names it.
 const TARGET: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -101,11 +99,14 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The update notice's check: what the last check found, and a fresh check
-/// running in the background when the last one is a day old.
+/// The update notice's check. Each time snag opens it asks again, in the
+/// background; until the answer is in, the last answer (saved in snag's cache
+/// folder) stands.
 pub struct Check {
     known: Option<Release>,
     pending: Option<Receiver<Option<Release>>>,
+    /// The version the user has been told about, by the launch animation or a message.
+    told: Option<String>,
 }
 
 impl Check {
@@ -115,57 +116,63 @@ impl Check {
     }
 
     fn start_with(cache: Option<PathBuf>, base: String, now: u64) -> Self {
-        let saved = cache.as_deref().and_then(|p| fs::read_to_string(p).ok()).and_then(|t| Saved::parse(&t));
-        let fresh = saved.as_ref().is_some_and(|s| s.checked <= now && now - s.checked < DAY);
-        let known = saved.and_then(|s| s.release).filter(Release::is_newer);
-        let pending = (!fresh).then(|| {
-            let (tx, rx) = mpsc::channel();
-            thread::spawn(move || {
-                let found = fetch(&format!("{base}/release.txt"), 15).ok().and_then(|t| Release::parse(&t));
-                if let (Some(release), Some(path)) = (&found, &cache) {
-                    let _ = Saved::write(path, now, release);
-                }
-                let _ = tx.send(found);
-            });
-            rx
+        let known = cache.as_deref().and_then(load).filter(Release::is_newer);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let found = fetch(&format!("{base}/release.txt"), 15).ok().and_then(|t| Release::parse(&t));
+            if let (Some(release), Some(path)) = (&found, &cache) {
+                let _ = save(path, now, release);
+            }
+            let _ = tx.send(found);
         });
-        Self { known, pending }
+        Self { known, pending: Some(rx), told: None }
     }
 
     /// The newer snag that's out, if one is known by now.
     pub fn news(&mut self) -> Option<Release> {
-        if let Some(rx) = &self.pending
-            && let Ok(found) = rx.try_recv()
-        {
-            self.pending = None;
-            if let Some(release) = found {
-                self.known = release.is_newer().then_some(release);
+        let answer = self.pending.as_ref().map(Receiver::try_recv);
+        match answer {
+            Some(Ok(found)) => {
+                self.pending = None;
+                if let Some(release) = found {
+                    self.known = release.is_newer().then_some(release);
+                }
             }
+            // The check's thread ended without an answer: nothing to wait for.
+            Some(Err(TryRecvError::Disconnected)) => self.pending = None,
+            Some(Err(TryRecvError::Empty)) | None => {}
         }
         self.known.clone()
     }
-}
 
-/// What the last check found, kept in snag's cache folder.
-struct Saved {
-    checked: u64,
-    release: Option<Release>,
-}
-
-impl Saved {
-    fn parse(text: &str) -> Option<Self> {
-        let checked = text.lines().find_map(|l| l.strip_prefix("checked = "))?.trim().parse().ok()?;
-        Some(Self { checked, release: Release::parse(text) })
+    /// News the user hasn't been told about yet.
+    pub fn untold(&mut self) -> Option<Release> {
+        self.news().filter(|release| self.told.as_deref() != Some(release.version.as_str()))
     }
 
-    fn write(path: &Path, checked: u64, release: &Release) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let name = release.name.as_deref().unwrap_or("");
-        fs::write(path, format!("checked = {checked}\nversion = {}\nname = {name}\n", release.version))?;
-        Ok(())
+    pub fn told(&mut self, release: &Release) {
+        self.told = Some(release.version.clone());
     }
+
+    /// Whether the background check has answered (or given up).
+    pub fn done(&self) -> bool {
+        self.pending.is_none()
+    }
+}
+
+/// The last check's answer, kept in snag's cache folder.
+fn load(path: &Path) -> Option<Release> {
+    Release::parse(&fs::read_to_string(path).ok()?)
+}
+
+/// Saves an answer, with when it came (unix time) for anyone reading the file.
+fn save(path: &Path, checked: u64, release: &Release) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let name = release.name.as_deref().unwrap_or("");
+    fs::write(path, format!("checked = {checked}\nversion = {}\nname = {name}\n", release.version))?;
+    Ok(())
 }
 
 /// `snag update`: install the newest release over this snag.
@@ -502,47 +509,74 @@ mod tests {
         panic!("the check never finished");
     }
 
-    #[test]
-    fn a_fresh_check_is_kept_for_a_day() {
-        let dir = temp("fresh");
-        let cache = dir.join("cache");
-        let new = release("99.0.0", Some("later"));
-        Saved::write(&cache, 1000, &new).unwrap();
-        // Checked an hour ago: no new check, the saved news stands.
-        let mut check = Check::start_with(Some(cache.clone()), "file:///nowhere".into(), 1000 + 3600);
-        assert!(check.pending.is_none());
-        assert_eq!(check.news(), Some(new));
-        // Saved news that isn't newer than this snag is no news.
-        Saved::write(&cache, 1000, &release("0.0.1", None)).unwrap();
-        assert_eq!(Check::start_with(Some(cache), "file:///nowhere".into(), 1000).news(), None);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_day_old_check_asks_again_and_saves_the_answer() {
-        let dir = temp("stale");
+    /// A folder with a release.txt saying `version`, as a file:// URL.
+    fn site(dir: &Path, version: &str, name: &str) -> String {
         let site = dir.join("site");
         fs::create_dir_all(&site).unwrap();
-        fs::write(site.join("release.txt"), "version = 99.1.0\nname = fresh\n").unwrap();
+        fs::write(site.join("release.txt"), format!("version = {version}\nname = {name}\n")).unwrap();
+        file_url(&site)
+    }
+
+    #[test]
+    fn every_start_asks_again_and_saves_the_answer() {
+        let dir = temp("asks");
         let cache = dir.join("cache");
-        Saved::write(&cache, 1000, &release("99.0.0", Some("old"))).unwrap();
-        let mut check = Check::start_with(Some(cache.clone()), file_url(&site), 1000 + DAY + 1);
-        assert!(check.pending.is_some(), "a day old: asks again");
+        save(&cache, 1000, &release("99.0.0", Some("old"))).unwrap();
+        // Asked a second ago, and it asks again anyway.
+        let mut check = Check::start_with(Some(cache.clone()), site(&dir, "99.1.0", "fresh"), 1001);
         assert_eq!(wait(&mut check), Some(release("99.1.0", Some("fresh"))));
-        let saved = Saved::parse(&fs::read_to_string(&cache).unwrap()).unwrap();
-        assert_eq!((saved.checked, saved.release), (1000 + DAY + 1, Some(release("99.1.0", Some("fresh")))));
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "checked = 1001\nversion = 99.1.0\nname = fresh\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_failed_check_keeps_what_was_known() {
+    fn the_last_answer_stands_until_the_new_one_is_in() {
         let dir = temp("offline");
         let cache = dir.join("cache");
-        Saved::write(&cache, 1000, &release("99.0.0", None)).unwrap();
+        save(&cache, 1000, &release("99.0.0", None)).unwrap();
         let missing = file_url(&dir.join("not-there"));
-        let mut check = Check::start_with(Some(cache.clone()), missing, 1000 + DAY + 1);
-        assert_eq!(wait(&mut check), Some(release("99.0.0", None)));
-        assert_eq!(Saved::parse(&fs::read_to_string(&cache).unwrap()).unwrap().checked, 1000, "not saved");
+        let mut check = Check::start_with(Some(cache.clone()), missing, 2000);
+        assert_eq!(check.news(), Some(release("99.0.0", None)), "known right away");
+        assert_eq!(wait(&mut check), Some(release("99.0.0", None)), "kept when the check fails");
+        assert!(fs::read_to_string(&cache).unwrap().starts_with("checked = 1000\n"), "not saved");
+        // Saved news that isn't newer than this snag is no news.
+        save(&cache, 1000, &release("0.0.1", None)).unwrap();
+        assert_eq!(Check::start_with(Some(cache), file_url(&dir), 2000).news(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_newer_out_clears_old_news() {
+        let dir = temp("cleared");
+        let cache = dir.join("cache");
+        save(&cache, 1000, &release("99.0.0", None)).unwrap();
+        let mut check = Check::start_with(Some(cache), site(&dir, "0.0.1", "old"), 2000);
+        assert_eq!(wait(&mut check), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_check_that_dies_counts_as_done() {
+        let (tx, rx) = mpsc::channel::<Option<Release>>();
+        drop(tx);
+        let mut check = Check { known: Some(release("99.0.0", None)), pending: Some(rx), told: None };
+        assert_eq!(check.news(), Some(release("99.0.0", None)));
+        assert!(check.done());
+    }
+
+    #[test]
+    fn news_is_told_once_per_version() {
+        let dir = temp("told");
+        let cache = dir.join("cache");
+        save(&cache, 1000, &release("99.0.0", None)).unwrap();
+        let mut check = Check::start_with(Some(cache), site(&dir, "99.1.0", "newer"), 2000);
+        wait(&mut check);
+        check.told(&release("99.0.0", None)); // told at launch, from the saved answer
+        let newer = check.untold().expect("a newer version is news again");
+        assert_eq!(newer.version, "99.1.0");
+        check.told(&newer);
+        assert_eq!(check.untold(), None);
+        assert!(check.done());
         fs::remove_dir_all(dir).unwrap();
     }
 }

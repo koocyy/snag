@@ -85,9 +85,11 @@ the install command again works too.
 
 When a new version is out, the notes app tells you as it opens: the logo's full stop
 blows up and the version and its name fall out of the blast. It shows at every start
-until you update, also with the launch animation off. To know, snag asks GitHub at most
-once a day, in the background, and never waits for the answer. Turn **Update notice**
-off in the settings and snag never goes online.
+until you update, also with the launch animation off. To know, snag asks GitHub each
+time it opens, in the background, so it never slows the start. If the answer comes in
+after the launch animation, a short message says a new version is out, and restarting
+snag shows the full notice. Turn **Update notice** off in the settings and snag never
+goes online.
 
 ## Catching output
 
@@ -139,7 +141,7 @@ magenta, red, white or grey, as your terminal's theme draws them.
 | Tweaks | |
 |---|---|
 | Launch animation | on or off |
-| Update notice | say when a new version is out (snag asks GitHub once a day); off, snag never goes online |
+| Update notice | say when a new version is out (snag asks GitHub each time it opens); off, snag never goes online |
 | Enter opens | the built-in editor or `$EDITOR` (`e` and `E` always open one each) |
 | Line numbers | in the built-in editor |
 | Piped output | ask, or save everything without asking, like `-y` |

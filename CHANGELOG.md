@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+- snag asks GitHub for a new version each time it opens, still in the background, so
+  news shows up right away instead of up to a day later.
+- When the answer comes in after the launch animation (a slow connection, or a key
+  skipped it), a short message inside snag says a new version is out. Restart snag
+  for the full notice. The Update notice setting turns this off too.
+
 ## [0.3.0] update-away - 2026-12-16
 
 Coming from 0.2.0: run the install command once more. From then on, `snag update` does it.

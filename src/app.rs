@@ -21,6 +21,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+/// How often the notes app looks for the update check's answer.
+const CHECK_TICK: std::time::Duration = std::time::Duration::from_millis(150);
+
 enum Mode {
     Browse,
     Search,
@@ -36,16 +39,38 @@ enum Mode {
 pub fn run(store: &Store, settings: Settings, splash: bool, check: Option<update::Check>) -> Result<()> {
     let mut app = App::new(store, settings, Settings::path())?;
     let mut screen = Screen::new(io::stdout())?;
-    let mut news = check.map(|mut check| move || check.news());
-    let news = news.as_mut().map(|ask| ask as &mut dyn FnMut() -> Option<update::Release>);
-    crate::splash::play(&mut screen, splash, news, |f| app.render(f))?;
+    let mut check = check;
+    let asks = check.is_some();
+    let mut ask = || check.as_mut().and_then(update::Check::news);
+    let news = asks.then_some(&mut ask as &mut dyn FnMut() -> Option<update::Release>);
+    let announced = crate::splash::play(&mut screen, splash, news, |f| app.render(f))?;
+    if let (Some(release), Some(check)) = (&announced, check.as_mut()) {
+        check.told(release);
+    }
     while !app.quit {
-        screen.draw(|f| app.render(f))?;
-        // Wake up in time to hide a message, if one is showing.
-        if let Some(deadline) = app.status_deadline()
-            && !event::poll(deadline.saturating_duration_since(Instant::now()))?
+        // News the launch animation didn't announce (the check answered too
+        // late, or a key skipped it): a short message on the notes list.
+        if !app.settings.update_notice {
+            check = None;
+        }
+        if let Some(c) = check.as_mut()
+            && matches!(app.mode, Mode::Browse)
+            && let Some(release) = c.untold()
         {
-            app.status = None;
+            app.new_version(&release);
+            c.told(&release);
+        }
+        screen.draw(|f| app.render(f))?;
+        // Wake up in time to hide a message, and now and then while the
+        // update check is still out.
+        let checking = check.as_ref().is_some_and(|c| !c.done()).then(|| Instant::now() + CHECK_TICK);
+        let wake = [app.status_deadline(), checking].into_iter().flatten().min();
+        if let Some(wake) = wake
+            && !event::poll(wake.saturating_duration_since(Instant::now()))?
+        {
+            if app.status_deadline().is_some_and(|d| d <= Instant::now()) {
+                app.status = None;
+            }
             continue;
         }
         let Event::Key(key) = event::read()? else { continue };
@@ -120,6 +145,11 @@ impl<'a> App<'a> {
 
     fn info(&mut self, text: String) {
         self.status = Some(Status { text, color: Color::Green, fades: true, shown: Instant::now() });
+    }
+
+    /// A newer snag is out. The full notice plays on the next start.
+    fn new_version(&mut self, release: &update::Release) {
+        self.info(format!("snag {} is out, restart snag for more", release.show()));
     }
 
     fn warn(&mut self, text: String) {
@@ -626,6 +656,17 @@ mod tests {
                 assert!(screen.contains("box1") && screen.contains("todo"), "{style:?} boxes={boxes}");
             }
         }
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn late_news_is_a_short_message() {
+        let store = sample_store();
+        let mut app = App::new(&store, Settings::default(), None).unwrap();
+        app.new_version(&update::Release { version: "9.9.9".into(), name: Some("later".into()) });
+        let page = screen(&mut app);
+        assert!(page.contains("snag 9.9.9 \"later\" is out, restart snag for more"), "{page}");
+        assert!(app.status_deadline().is_some(), "it hides on its own");
         std::fs::remove_dir_all(store.dir()).unwrap();
     }
 

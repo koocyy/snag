@@ -42,13 +42,13 @@ const DEFAULT_FG: (u8, u8, u8) = (204, 204, 204);
 /// `logo_on` is false when the launch animation is turned off. `news` (None
 /// when the update notice is off) says whether a newer snag is out. It's
 /// asked once the logo has built up, since the check may still be running
-/// when snag starts.
+/// when snag starts. Returns the release the animation announced, if any.
 pub fn play<W: Write>(
     screen: &mut Screen<W>,
     logo_on: bool,
     mut news: Option<&mut dyn FnMut() -> Option<Release>>,
     mut draw_app: impl FnMut(&mut Frame),
-) -> Result<()> {
+) -> Result<Option<Release>> {
     let logo = Logo::parse(ART);
     let size = screen.size()?;
     let area = Rect::new(0, 0, size.width, size.height);
@@ -57,6 +57,7 @@ pub fn play<W: Write>(
 
     let mut place = None; // the logo's top left, when it shows
     let mut blast: Option<Blast> = None;
+    let mut announced = None;
     let mut ask_later = false;
     let mut from = 0.0; // where in the timeline to start
     if logo_on && logo.fits(area, room) {
@@ -67,6 +68,7 @@ pub fn play<W: Write>(
         // any news blows up on its own.
         if let Some(release) = news.as_mut().and_then(|ask| ask()) {
             blast = Blast::alone(&logo, &release, area);
+            announced = blast.as_ref().map(|_| release);
         }
         if blast.is_some() {
             from = blast::ALONE_FROM;
@@ -75,7 +77,7 @@ pub fn play<W: Write>(
         } else if logo_on {
             from = LOGO_END; // too small for the logo: just fade the app in
         } else {
-            return Ok(());
+            return Ok(None);
         }
     }
 
@@ -86,11 +88,12 @@ pub fn play<W: Write>(
             ask_later = false;
             if let (Some(release), Some(at)) = (news.as_mut().and_then(|ask| ask()), place) {
                 blast = Some(Blast::with_logo(&logo, &release, area, at));
+                announced = Some(release);
             }
         }
         let end = if blast.is_some() { blast::END } else { LOGO_END };
         if t >= end + APP_IN {
-            return Ok(());
+            return Ok(announced);
         }
         screen.draw(|f| {
             if t >= end {
@@ -106,7 +109,7 @@ pub fn play<W: Write>(
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
-            return Ok(());
+            return Ok(announced);
         }
     }
 }
