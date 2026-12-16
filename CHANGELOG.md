@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-16
 
 - snag asks GitHub for a new version each time it opens, still in the background, so
   news shows up right away instead of up to a day later.
