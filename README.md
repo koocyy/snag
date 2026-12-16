@@ -72,11 +72,22 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/koocyy/snag/main/install.ps1 | iex
 ```
 
-Run the same command again to update. The scripts download the latest
-[release](https://github.com/koocyy/snag/releases) for your system, check its checksum,
-and put `snag` in `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\snag`, added to
-your PATH). You can also download a release file yourself and put the `snag` program
-anywhere on your PATH.
+The scripts download the latest [release](https://github.com/koocyy/snag/releases) for
+your system, check its checksum, and put `snag` in `~/.local/bin` (Windows:
+`%LOCALAPPDATA%\Programs\snag`, added to your PATH). You can also download a release
+file yourself and put the `snag` program anywhere on your PATH.
+
+## Updating
+
+`snag update` installs the newest version over the one you have: it downloads the
+release for your system, checks its checksum and swaps the program in place. Running
+the install command again works too.
+
+When a new version is out, the notes app tells you as it opens: the logo's full stop
+blows up and the version and its name fall out of the blast. It shows at every start
+until you update, also with the launch animation off. To know, snag asks GitHub at most
+once a day, in the background, and never waits for the answer. Turn **Update notice**
+off in the settings and snag never goes online.
 
 ## Catching output
 
@@ -128,6 +139,7 @@ magenta, red, white or grey, as your terminal's theme draws them.
 | Tweaks | |
 |---|---|
 | Launch animation | on or off |
+| Update notice | say when a new version is out (snag asks GitHub once a day); off, snag never goes online |
 | Enter opens | the built-in editor or `$EDITOR` (`e` and `E` always open one each) |
 | Line numbers | in the built-in editor |
 | Piped output | ask, or save everything without asking, like `-y` |

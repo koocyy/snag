@@ -3,6 +3,7 @@ name: Release
 # Push a version tag (git tag v0.2.0 && git push origin v0.2.0) to build every
 # platform and publish a GitHub release. The tag must match the version in
 # Cargo.toml, and CHANGELOG.md needs a section for it (it becomes the notes).
+# A name in its heading names the release: "## [0.2.0] your-way - 2026-12-16".
 # Running the workflow by hand from the Actions tab only builds, no release.
 on:
   push:
@@ -95,6 +96,7 @@ jobs:
         run: sha256sum snag-* > SHA256SUMS && cat SHA256SUMS
 
       - name: Release notes
+        id: notes
         run: |
           version=${GITHUB_REF_NAME#v}
           # The CHANGELOG.md section for this version...
@@ -124,7 +126,17 @@ jobs:
           EOF
           cat notes.md
 
+          # The release's name, from its heading: "## [0.2.0] your-way - 2026-12-16".
+          heading=$(grep -m 1 -F "## [$version]" CHANGELOG.md)
+          name=$(printf '%s' "$heading" | sed -E 's/^## \[[^]]*\] *//; s/ *-? *[0-9]{4}-[0-9]{2}-[0-9]{2} *$//')
+          # release.txt tells snag's update notice and snag update what's out.
+          printf 'version = %s\nname = %s\n' "$version" "$name" > dist/release.txt
+          cat dist/release.txt
+          if [ -n "$name" ]; then title="snag $GITHUB_REF_NAME: $name"; else title="snag $GITHUB_REF_NAME"; fi
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "snag $GITHUB_REF_NAME" --notes-file notes.md
+          TITLE: ${{ steps.notes.outputs.title }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$TITLE" --notes-file notes.md

@@ -430,6 +430,7 @@ pub struct Settings {
     pub width: Width,
     pub hints: bool,
     pub splash: bool,
+    pub update_notice: bool,
     pub enter: Opener,
     pub line_numbers: bool,
     pub piped: Piped,
@@ -452,6 +453,7 @@ impl Default for Settings {
             width: Width::Normal,
             hints: true,
             splash: true,
+            update_notice: true,
             enter: Opener::Builtin,
             line_numbers: false,
             piped: Piped::Ask,
@@ -518,6 +520,7 @@ pub enum Field {
     Width,
     Hints,
     Splash,
+    UpdateNotice,
     Enter,
     LineNumbers,
     Piped,
@@ -538,9 +541,16 @@ impl Field {
         Field::Width,
         Field::Hints,
     ];
-    pub const TWEAKS: &[Field] =
-        &[Field::Splash, Field::Enter, Field::LineNumbers, Field::Piped, Field::HideMessages, Field::HideAfter];
-    const ALL: [Field; 16] = [
+    pub const TWEAKS: &[Field] = &[
+        Field::Splash,
+        Field::UpdateNotice,
+        Field::Enter,
+        Field::LineNumbers,
+        Field::Piped,
+        Field::HideMessages,
+        Field::HideAfter,
+    ];
+    const ALL: [Field; 17] = [
         Field::Style,
         Field::Boxes,
         Field::ListBoxStyle,
@@ -552,6 +562,7 @@ impl Field {
         Field::Width,
         Field::Hints,
         Field::Splash,
+        Field::UpdateNotice,
         Field::Enter,
         Field::LineNumbers,
         Field::Piped,
@@ -572,6 +583,7 @@ impl Field {
             Field::Width => "width",
             Field::Hints => "hints",
             Field::Splash => "splash",
+            Field::UpdateNotice => "update-notice",
             Field::Enter => "enter",
             Field::LineNumbers => "line-numbers",
             Field::Piped => "piped",
@@ -593,6 +605,7 @@ impl Field {
             Field::Width => "List width",
             Field::Hints => "Key hints",
             Field::Splash => "Launch animation",
+            Field::UpdateNotice => "Update notice",
             Field::Enter => "Enter opens",
             Field::LineNumbers => "Line numbers",
             Field::Piped => "Piped output",
@@ -616,6 +629,9 @@ impl Field {
             Field::Width => "How much of the screen the list takes.",
             Field::Hints => "The keys at the bottom of the notes list.",
             Field::Splash => "The logo when snag opens. --no-splash also turns it off.",
+            Field::UpdateNotice => {
+                "When a newer snag is out, say so when snag opens. To know, snag asks GitHub once a day. Off: snag never goes online."
+            }
             Field::Enter => "Where Enter opens a note. e always opens the built-in editor, E always $EDITOR.",
             Field::LineNumbers => "Line numbers in the built-in editor.",
             Field::Piped => "What happens when a command piped into snag ends.",
@@ -654,6 +670,7 @@ impl Field {
             Field::Width => &s.width,
             Field::Hints => &s.hints,
             Field::Splash => &s.splash,
+            Field::UpdateNotice => &s.update_notice,
             Field::Enter => &s.enter,
             Field::LineNumbers => &s.line_numbers,
             Field::Piped => &s.piped,
@@ -675,6 +692,7 @@ impl Field {
             Field::Width => &mut s.width,
             Field::Hints => &mut s.hints,
             Field::Splash => &mut s.splash,
+            Field::UpdateNotice => &mut s.update_notice,
             Field::Enter => &mut s.enter,
             Field::LineNumbers => &mut s.line_numbers,
             Field::Piped => &mut s.piped,
@@ -733,6 +751,8 @@ mod tests {
         Field::Piped.step(&mut s, 1);
         Field::HideMessages.step(&mut s, 1);
         Field::HideAfter.step(&mut s, 2);
+        Field::UpdateNotice.step(&mut s, 1);
+        assert!(!s.update_notice);
         assert!(!s.hide_messages);
         assert_eq!(s.hide_after, HideAfter::Ten);
         assert_eq!(s.style, ListStyle::Bar, "steps wrap around past the last style");

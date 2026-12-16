@@ -8,6 +8,7 @@ use crate::look::{self, help_line};
 use crate::screen::Screen;
 use crate::settings::{Dates, ListStyle, Opener, Settings};
 use crate::store::{self, Note, Store};
+use crate::update;
 use anyhow::{Result, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -30,12 +31,14 @@ enum Mode {
     Settings(settings_page::Page),
 }
 
-pub fn run(store: &Store, settings: Settings, splash: bool) -> Result<()> {
+/// Runs the notes app. `splash`: play the launch animation. `check`: the update
+/// check, when the update notice is on.
+pub fn run(store: &Store, settings: Settings, splash: bool, check: Option<update::Check>) -> Result<()> {
     let mut app = App::new(store, settings, Settings::path())?;
     let mut screen = Screen::new(io::stdout())?;
-    if splash {
-        crate::splash::play(&mut screen, |f| app.render(f))?;
-    }
+    let mut news = check.map(|mut check| move || check.news());
+    let news = news.as_mut().map(|ask| ask as &mut dyn FnMut() -> Option<update::Release>);
+    crate::splash::play(&mut screen, splash, news, |f| app.render(f))?;
     while !app.quit {
         screen.draw(|f| app.render(f))?;
         // Wake up in time to hide a message, if one is showing.
@@ -643,7 +646,9 @@ mod tests {
         press(&mut app, "\t");
         let page = screen(&mut app);
         println!("{page}");
-        assert!(page.contains("Launch animation"));
+        assert!(page.contains("Launch animation") && page.contains("Update notice"));
+        press(&mut app, "jl");
+        assert!(!app.settings.update_notice);
         press(&mut app, "jl");
         assert_eq!(app.settings.enter, Opener::Editor);
 

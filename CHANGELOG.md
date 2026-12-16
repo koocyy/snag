@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+- **`snag update`** installs the newest version over the one you have: it downloads the
+  release for your system, checks its checksum and swaps the program in place.
+- **Update notice.** When a new version is out, the logo's full stop heats up and blows
+  up as snag opens, and the version and its name fall out of the blast. It shows at
+  every start until you update, also with the launch animation off. snag asks GitHub at
+  most once a day, in the background, and never waits for the answer. Turn the notice
+  off in the settings and snag never goes online.
+
 ## [0.2.0] your-way - 2026-12-16
 
 - **Settings.** Press `s` in the notes list. Visuals: six selector styles with a live

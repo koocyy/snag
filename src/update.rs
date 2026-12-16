@@ -1,0 +1,486 @@
+//! New releases: the check behind the update notice, and `snag update`.
+//!
+//! This is the only place snag goes online, and only when the update notice is
+//! on or `snag update` runs. Downloads go through curl (Windows 10 and later
+//! have it), so snag needs no network code of its own.
+//!
+//! Each release carries a `release.txt` saying what it is:
+//!
+//! ```text
+//! version = 0.3.0
+//! name = your-way
+//! ```
+
+use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Where the newest release's files are. `SNAG_RELEASES` points elsewhere,
+/// e.g. a `file://` folder in tests.
+const RELEASES: &str = "https://github.com/koocyy/snag/releases/latest/download";
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// How often the update notice asks for news, in seconds.
+const DAY: u64 = 24 * 60 * 60;
+
+/// The build `snag update` downloads for this system, as the release names it.
+const TARGET: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some("x86_64-unknown-linux-musl")
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    Some("aarch64-unknown-linux-musl")
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Some("aarch64-apple-darwin")
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    Some("x86_64-apple-darwin")
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some("x86_64-pc-windows-msvc")
+} else {
+    None
+};
+const ARCHIVE: &str = if cfg!(windows) { "zip" } else { "tar.gz" };
+const EXE: &str = if cfg!(windows) { "snag.exe" } else { "snag" };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub name: Option<String>,
+}
+
+impl Release {
+    /// Reads a `release.txt`. None if it has no usable version.
+    fn parse(text: &str) -> Option<Self> {
+        let value = |key: &str| {
+            text.lines()
+                .filter_map(|l| l.split_once('='))
+                .find(|(k, _)| k.trim() == key)
+                .map(|(_, v)| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let version = value("version")?;
+        numbers(&version)?;
+        Some(Self { version, name: value("name") })
+    }
+
+    /// `0.3.0 "your-way"`, or `0.3.0` for a release without a name.
+    pub fn show(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{} \"{name}\"", self.version),
+            None => self.version.clone(),
+        }
+    }
+
+    fn is_newer(&self) -> bool {
+        newer_than(&self.version, CURRENT)
+    }
+}
+
+/// `0.3.0` as numbers. A suffix like `-beta` is ignored.
+fn numbers(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.trim().trim_start_matches('v').split(['.', '-', '+']);
+    let mut next = || parts.next()?.parse().ok();
+    Some((next()?, next()?, next()?))
+}
+
+fn newer_than(version: &str, current: &str) -> bool {
+    match (numbers(version), numbers(current)) {
+        (Some(v), Some(c)) => v > c,
+        _ => false,
+    }
+}
+
+fn releases() -> String {
+    env::var("SNAG_RELEASES").unwrap_or_else(|_| RELEASES.to_string())
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The update notice's check: what the last check found, and a fresh check
+/// running in the background when the last one is a day old.
+pub struct Check {
+    known: Option<Release>,
+    pending: Option<Receiver<Option<Release>>>,
+}
+
+impl Check {
+    pub fn start() -> Self {
+        let cache = dirs::cache_dir().map(|d| d.join("snag").join("latest-release"));
+        Self::start_with(cache, releases(), now())
+    }
+
+    fn start_with(cache: Option<PathBuf>, base: String, now: u64) -> Self {
+        let saved = cache.as_deref().and_then(|p| fs::read_to_string(p).ok()).and_then(|t| Saved::parse(&t));
+        let fresh = saved.as_ref().is_some_and(|s| s.checked <= now && now - s.checked < DAY);
+        let known = saved.and_then(|s| s.release).filter(Release::is_newer);
+        let pending = (!fresh).then(|| {
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let found = fetch(&format!("{base}/release.txt"), 15).ok().and_then(|t| Release::parse(&t));
+                if let (Some(release), Some(path)) = (&found, &cache) {
+                    let _ = Saved::write(path, now, release);
+                }
+                let _ = tx.send(found);
+            });
+            rx
+        });
+        Self { known, pending }
+    }
+
+    /// The newer snag that's out, if one is known by now.
+    pub fn news(&mut self) -> Option<Release> {
+        if let Some(rx) = &self.pending
+            && let Ok(found) = rx.try_recv()
+        {
+            self.pending = None;
+            if let Some(release) = found {
+                self.known = release.is_newer().then_some(release);
+            }
+        }
+        self.known.clone()
+    }
+}
+
+/// What the last check found, kept in snag's cache folder.
+struct Saved {
+    checked: u64,
+    release: Option<Release>,
+}
+
+impl Saved {
+    fn parse(text: &str) -> Option<Self> {
+        let checked = text.lines().find_map(|l| l.strip_prefix("checked = "))?.trim().parse().ok()?;
+        Some(Self { checked, release: Release::parse(text) })
+    }
+
+    fn write(path: &Path, checked: u64, release: &Release) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let name = release.name.as_deref().unwrap_or("");
+        fs::write(path, format!("checked = {checked}\nversion = {}\nname = {name}\n", release.version))?;
+        Ok(())
+    }
+}
+
+/// `snag update`: install the newest release over this snag.
+pub fn run() -> Result<()> {
+    let Some(target) = TARGET else {
+        bail!("there's no release build for this system. Build snag from source instead (see the README).");
+    };
+    let base = releases();
+    let text = fetch(&format!("{base}/release.txt"), 30).context("couldn't find out the newest version")?;
+    let latest = Release::parse(&text).context("couldn't find out the newest version: release.txt has none")?;
+    if !latest.is_newer() {
+        say(&format!("you have the newest version ({CURRENT})"));
+        return Ok(());
+    }
+
+    let exe = env::current_exe().context("can't find where snag is installed")?;
+    // Replace the file itself, not a link to it.
+    #[cfg(unix)]
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    let dir = exe.parent().context("can't find where snag is installed")?;
+
+    let name = format!("snag-{target}");
+    say(&format!("downloading snag {}", latest.show()));
+    let tmp = TempDir::new()?;
+    let archive = tmp.0.join(format!("{name}.{ARCHIVE}"));
+    download(&format!("{base}/{name}.{ARCHIVE}"), &archive)?;
+    let sums = fetch(&format!("{base}/SHA256SUMS"), 60).context("couldn't download the checksums")?;
+    let want = checksum_for(&sums, &format!("{name}.{ARCHIVE}"))
+        .with_context(|| format!("SHA256SUMS has no checksum for {name}.{ARCHIVE}"))?;
+    if sha256(&fs::read(&archive)?) != want {
+        bail!("checksum mismatch, the download is damaged. Nothing was changed.");
+    }
+    extract(&archive, &tmp.0)?;
+    let new = tmp.0.join(&name).join(EXE);
+    if !new.is_file() {
+        bail!("the download has no {EXE} in it. Nothing was changed.");
+    }
+
+    // Put the new snag next to the old one first: same folder, so the swap
+    // below is a rename, and it can run there (some systems don't let
+    // programs run from the temp folder).
+    let staged = dir.join(if cfg!(windows) { "snag.new.exe" } else { ".snag.new" });
+    fs::copy(&new, &staged).map_err(|e| no_write(dir, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+    }
+    if !starts(&staged) {
+        let _ = fs::remove_file(&staged);
+        bail!("the new version doesn't start on this system. Nothing was changed.");
+    }
+    swap(&exe, &staged).inspect_err(|_| {
+        let _ = fs::remove_file(&staged);
+    })?;
+    say(&format!("updated to snag {} ({})", latest.show(), exe.display()));
+    Ok(())
+}
+
+/// Puts `staged` where `exe` is. A running program can't be overwritten on
+/// Windows, but it can be renamed: the old one moves aside to snag.old.exe,
+/// which the next start deletes.
+fn swap(exe: &Path, staged: &Path) -> Result<()> {
+    if cfg!(windows) {
+        let old = old_exe(exe);
+        let _ = fs::remove_file(&old);
+        fs::rename(exe, &old).map_err(|e| no_write(exe.parent().unwrap_or(exe), e))?;
+        if let Err(e) = fs::rename(staged, exe) {
+            let _ = fs::rename(&old, exe);
+            return Err(no_write(exe.parent().unwrap_or(exe), e));
+        }
+    } else {
+        fs::rename(staged, exe).map_err(|e| no_write(exe.parent().unwrap_or(exe), e))?;
+    }
+    Ok(())
+}
+
+fn old_exe(exe: &Path) -> PathBuf {
+    exe.with_extension("old.exe")
+}
+
+/// Deletes the snag.old.exe an update left behind (Windows only).
+pub fn tidy() {
+    if cfg!(windows)
+        && let Ok(exe) = env::current_exe()
+    {
+        let _ = fs::remove_file(old_exe(&exe));
+    }
+}
+
+fn no_write(dir: &Path, e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        anyhow::anyhow!(
+            "can't write to {}. Run snag update as the user who installed snag (or with sudo), or reinstall it.",
+            dir.display()
+        )
+    } else {
+        anyhow::anyhow!("couldn't replace snag in {}: {e}", dir.display())
+    }
+}
+
+/// Whether the program runs and says it's snag.
+fn starts(program: &Path) -> bool {
+    let mut cmd = Command::new(program);
+    cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
+    no_window(&mut cmd);
+    cmd.output().is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"snag "))
+}
+
+fn checksum_for(sums: &str, file: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (hash, name) = line.split_once(char::is_whitespace)?;
+        (name.trim().trim_start_matches('*') == file).then(|| hash.to_ascii_lowercase())
+    })
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn say(message: &str) {
+    eprintln!("snag: {message}");
+}
+
+/// A Windows system program (System32's curl and tar), or the one on PATH
+/// elsewhere. (Git for Windows puts a tar first on PATH that can't open zips.)
+fn system(program: &str) -> Command {
+    #[cfg(windows)]
+    if let Some(root) = env::var_os("SystemRoot") {
+        let path = PathBuf::from(root).join("System32").join(format!("{program}.exe"));
+        if path.is_file() {
+            return Command::new(path);
+        }
+    }
+    Command::new(program)
+}
+
+fn curl(max_seconds: u32) -> Command {
+    let mut cmd = system("curl");
+    cmd.args(["-fsSL", "--proto", "=https,file", "--proto-redir", "=https", "--connect-timeout", "10"]);
+    cmd.args(["--max-time", &max_seconds.to_string(), "-A", concat!("snag/", env!("CARGO_PKG_VERSION"))]);
+    cmd.stdin(Stdio::null());
+    no_window(&mut cmd);
+    cmd
+}
+
+/// The text at `url`.
+fn fetch(url: &str, max_seconds: u32) -> Result<String> {
+    let out = curl(max_seconds).arg(url).stderr(Stdio::piped()).output().map_err(not_found("curl"))?;
+    if !out.status.success() {
+        bail!("download failed: {url} ({})", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn download(url: &str, to: &Path) -> Result<()> {
+    let out = curl(300).arg("-o").arg(to).arg(url).stdout(Stdio::null()).stderr(Stdio::piped()).output();
+    let out = out.map_err(not_found("curl"))?;
+    if !out.status.success() {
+        bail!("download failed: {url} ({})", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+fn extract(archive: &Path, into: &Path) -> Result<()> {
+    let mut cmd = system("tar");
+    cmd.arg(if cfg!(windows) { "-xf" } else { "-xzf" }).arg(archive).arg("-C").arg(into);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let out = cmd.output().map_err(not_found("tar"))?;
+    if !out.status.success() {
+        bail!("couldn't unpack the download ({})", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+fn not_found(program: &'static str) -> impl Fn(std::io::Error) -> anyhow::Error {
+    move |e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!("snag needs {program} to update, and it isn't installed")
+        } else {
+            anyhow::anyhow!("couldn't run {program}: {e}")
+        }
+    }
+}
+
+/// Helper programs get no console window of their own on Windows.
+fn no_window(_cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        _cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+}
+
+/// A temp folder that's deleted when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Result<Self> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let path = env::temp_dir().join(format!("snag-update-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(version: &str, name: Option<&str>) -> Release {
+        Release { version: version.into(), name: name.map(Into::into) }
+    }
+
+    #[test]
+    fn reads_release_txt() {
+        assert_eq!(Release::parse("version = 0.3.0\nname = your-way\n"), Some(release("0.3.0", Some("your-way"))));
+        assert_eq!(Release::parse("name =\nversion=1.2.3"), Some(release("1.2.3", None)));
+        assert_eq!(Release::parse("name = x\n"), None, "no version");
+        assert_eq!(Release::parse("version = soon\n"), None);
+        assert_eq!(release("0.3.0", Some("your-way")).show(), "0.3.0 \"your-way\"");
+        assert_eq!(release("0.3.0", None).show(), "0.3.0");
+    }
+
+    #[test]
+    fn compares_versions_as_numbers() {
+        assert!(newer_than("0.10.0", "0.9.9"));
+        assert!(newer_than("1.0.0", "0.2.0"));
+        assert!(newer_than("v0.2.1", "0.2.0"));
+        assert!(!newer_than("0.2.0", "0.2.0"));
+        assert!(!newer_than("0.1.9", "0.2.0"));
+        assert!(!newer_than("junk", "0.2.0"));
+    }
+
+    #[test]
+    fn finds_the_checksum_for_a_file() {
+        let sums = "AAA111  snag-x86_64-unknown-linux-musl.tar.gz\nbbb222 *snag-x86_64-pc-windows-msvc.zip\n";
+        assert_eq!(checksum_for(sums, "snag-x86_64-unknown-linux-musl.tar.gz").as_deref(), Some("aaa111"));
+        assert_eq!(checksum_for(sums, "snag-x86_64-pc-windows-msvc.zip").as_deref(), Some("bbb222"));
+        assert_eq!(checksum_for(sums, "snag-aarch64-apple-darwin.tar.gz"), None);
+        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos();
+        let dir = env::temp_dir().join(format!("snag-update-test-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file_url(dir: &Path) -> String {
+        let path = dir.to_string_lossy().replace('\\', "/");
+        if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+    }
+
+    /// The news once the background check has finished.
+    fn wait(check: &mut Check) -> Option<Release> {
+        for _ in 0..1000 {
+            let news = check.news();
+            if check.pending.is_none() {
+                return news;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the check never finished");
+    }
+
+    #[test]
+    fn a_fresh_check_is_kept_for_a_day() {
+        let dir = temp("fresh");
+        let cache = dir.join("cache");
+        let new = release("99.0.0", Some("later"));
+        Saved::write(&cache, 1000, &new).unwrap();
+        // Checked an hour ago: no new check, the saved news stands.
+        let mut check = Check::start_with(Some(cache.clone()), "file:///nowhere".into(), 1000 + 3600);
+        assert!(check.pending.is_none());
+        assert_eq!(check.news(), Some(new));
+        // Saved news that isn't newer than this snag is no news.
+        Saved::write(&cache, 1000, &release("0.0.1", None)).unwrap();
+        assert_eq!(Check::start_with(Some(cache), "file:///nowhere".into(), 1000).news(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_day_old_check_asks_again_and_saves_the_answer() {
+        let dir = temp("stale");
+        let site = dir.join("site");
+        fs::create_dir_all(&site).unwrap();
+        fs::write(site.join("release.txt"), "version = 99.1.0\nname = fresh\n").unwrap();
+        let cache = dir.join("cache");
+        Saved::write(&cache, 1000, &release("99.0.0", Some("old"))).unwrap();
+        let mut check = Check::start_with(Some(cache.clone()), file_url(&site), 1000 + DAY + 1);
+        assert!(check.pending.is_some(), "a day old: asks again");
+        assert_eq!(wait(&mut check), Some(release("99.1.0", Some("fresh"))));
+        let saved = Saved::parse(&fs::read_to_string(&cache).unwrap()).unwrap();
+        assert_eq!((saved.checked, saved.release), (1000 + DAY + 1, Some(release("99.1.0", Some("fresh")))));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_check_keeps_what_was_known() {
+        let dir = temp("offline");
+        let cache = dir.join("cache");
+        Saved::write(&cache, 1000, &release("99.0.0", None)).unwrap();
+        let missing = file_url(&dir.join("not-there"));
+        let mut check = Check::start_with(Some(cache.clone()), missing, 1000 + DAY + 1);
+        assert_eq!(wait(&mut check), Some(release("99.0.0", None)));
+        assert_eq!(Saved::parse(&fs::read_to_string(&cache).unwrap()).unwrap().checked, 1000, "not saved");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
