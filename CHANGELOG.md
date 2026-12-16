@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] update-away - 2026-12-16
+
+Coming from 0.2.0: run the install command once more. From then on, `snag update` does it.
 
 - **`snag update`** installs the newest version over the one you have: it downloads the
   release for your system, checks its checksum and swaps the program in place.
